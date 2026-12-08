@@ -73,44 +73,15 @@ final class InterfaceCaptureTests: XCTestCase {
         try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), fullSizeContent: true, name: "7-recherche")
         appState.searchText = ""
 
-        // Mesures : hauteur que chaque vue réclame quand on lui propose peu de place.
-        appState.sidebarSelection = .dashboard
-        logFittingSize("MainView (tableau de bord)", MainView().injecting(appState))
-        appState.sidebarSelection = .documents
-        logFittingSize("MainView (documents)", MainView().injecting(appState))
-        logFittingSize("DashboardView", DashboardView().injecting(appState))
-        logFittingSize("DocumentListView", DocumentListView(scope: .active).injecting(appState))
-        logFittingSize("FoldersOverviewView", FoldersOverviewView().injecting(appState))
-        logFittingSize("HistoryView", HistoryView().injecting(appState))
-        logFittingSize("ScannerStatusLine", ScannerStatusLine().injecting(appState))
-        appState.sidebarSelection = .dashboard
-        try await capture(MainView().injecting(appState), size: CGSize(width: 1000, height: 640), fullSizeContent: true,
-                          name: "8z-mesure-sans-cadre")
-
-        // Mesures en fenêtre : taille minimale réclamée par chaque vue une fois affichée.
-        logSplitViewDefaults("avant les mesures")
-        for selection in [SidebarItem.dashboard, .documents, .folders, .history] {
+        // La fenêtre principale doit pouvoir tenir sur un écran de portable, quelle que soit la rubrique.
+        for selection in [SidebarItem.dashboard, .documents, .archives, .folders, .history] {
             appState.sidebarSelection = selection
-            try await measure("MainView \(selection)", MainView().injecting(appState))
+            let minimum = try await minimumWindowSize(of: MainView().injecting(appState))
+            print("MINIMUM MainView \(selection) : \(Int(minimum.width))x\(Int(minimum.height))")
+            XCTAssertLessThanOrEqual(minimum.width, 1000, "Rubrique \(selection) : largeur minimale trop grande")
+            XCTAssertLessThanOrEqual(minimum.height, 640, "Rubrique \(selection) : hauteur minimale trop grande")
         }
         appState.sidebarSelection = .dashboard
-        try await measure("DashboardView seule", DashboardView().injecting(appState), fullSizeContent: false)
-        try await measure("DocumentListView seule", DocumentListView(scope: .active).injecting(appState), fullSizeContent: false)
-        try await measure("HistoryView seule", HistoryView().injecting(appState), fullSizeContent: false)
-        try await measure("Split : texte + tableau de bord",
-                          NavigationSplitView { Text("a") } detail: { DashboardView() }.injecting(appState))
-        try await measure("Split : liste + vide",
-                          NavigationSplitView { List { Text("a"); Text("b") }.listStyle(.sidebar) } detail: { Color.clear })
-        try await measure("Split : liste avec pied + vide",
-                          NavigationSplitView {
-                              List { Text("a"); Text("b") }.listStyle(.sidebar)
-                                  .safeAreaInset(edge: .bottom) { ScannerStatusLine().padding(10) }
-                          } detail: { Color.clear }.injecting(appState))
-        try await measure("Split : liste + vide, avec recherche et barre d'outils",
-                          NavigationSplitView { List { Text("a"); Text("b") }.listStyle(.sidebar) } detail: { Color.clear }
-                              .searchable(text: .constant(""), placement: .toolbar, prompt: "Rechercher")
-                              .toolbar { Button("Numériser") {} })
-        logSplitViewDefaults("après les mesures")
 
         // 8. Fenêtre principale à sa taille minimale.
         appState.sidebarSelection = .dashboard
@@ -208,13 +179,12 @@ final class InterfaceCaptureTests: XCTestCase {
         MainView().injecting(appState).frame(minWidth: 1000, minHeight: 640)
     }
 
-    /// Affiche une vue dans une petite fenêtre et consigne la taille minimale que SwiftUI lui impose.
-    private func measure<Content: View>(_ name: String, _ view: Content, fullSizeContent: Bool = true) async throws {
+    /// Affiche une vue dans une petite fenêtre et renvoie la taille minimale que SwiftUI impose à cette fenêtre.
+    private func minimumWindowSize<Content: View>(of view: Content) async throws -> CGSize {
         let hosting = NSHostingView(rootView: view)
         hosting.sizingOptions = [.minSize]
-        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
-        if fullSizeContent { style.insert(.fullSizeContentView) }
-        let window = CaptureWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 300), styleMask: style,
+        let window = CaptureWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 300),
+                                   styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                    backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = hosting
@@ -224,24 +194,10 @@ final class InterfaceCaptureTests: XCTestCase {
             try await Task.sleep(nanoseconds: 150_000_000)
             window.contentView?.layoutSubtreeIfNeeded()
         }
-        print("MINIMUM \(name) : fenêtre \(Int(window.frame.width))x\(Int(window.frame.height))"
-              + " ; minimum \(Int(window.contentMinSize.width))x\(Int(window.contentMinSize.height))")
+        let minimum = window.contentMinSize
         window.orderOut(nil)
         window.contentView = nil
-    }
-
-    private func logSplitViewDefaults(_ moment: String) {
-        let entries = UserDefaults.standard.dictionaryRepresentation()
-            .filter { $0.key.contains("NSSplitView") || $0.key.contains("NSWindow Frame") }
-        print("PREFERENCES \(moment) : \(entries)")
-    }
-
-    private func logFittingSize<Content: View>(_ name: String, _ view: Content) {
-        let controller = NSHostingController(rootView: view)
-        let small = controller.sizeThatFits(in: CGSize(width: 1000, height: 200))
-        let large = controller.sizeThatFits(in: CGSize(width: 1000, height: 2000))
-        print("MESURE \(name) : proposé 1000x200 -> \(Int(small.width))x\(Int(small.height))"
-              + " ; proposé 1000x2000 -> \(Int(large.width))x\(Int(large.height))")
+        return minimum
     }
 
     private func capture<Content: View>(_ view: Content, size: CGSize, fullSizeContent: Bool = false,
@@ -282,10 +238,8 @@ final class InterfaceCaptureTests: XCTestCase {
               + " ; écran \(Int(screen.width))x\(Int(screen.height))")
 
         // Le contenu ne doit pas imposer une fenêtre plus grande que celle demandée.
-        if !name.contains("mesure") {
-            XCTAssertLessThanOrEqual(hosting.frame.width, size.width + 1, "\(name) : contenu plus large que la fenêtre")
-            XCTAssertLessThanOrEqual(hosting.frame.height, size.height + 60, "\(name) : contenu plus haut que la fenêtre")
-        }
+        XCTAssertLessThanOrEqual(hosting.frame.width, size.width + 1, "\(name) : contenu plus large que la fenêtre")
+        XCTAssertLessThanOrEqual(hosting.frame.height, size.height + 60, "\(name) : contenu plus haut que la fenêtre")
 
         window.orderOut(nil)
         window.contentView = nil

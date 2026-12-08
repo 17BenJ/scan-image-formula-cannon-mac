@@ -42,7 +42,18 @@ struct MainView: View {
 
     // MARK: - Barre latérale
 
+    /// Liste des rubriques, puis pied fixe (nouveau dossier, état du scanner).
+    /// Le pied est placé sous la liste dans une pile verticale : attaché à la liste par `safeAreaInset`,
+    /// il imposait à la fenêtre une hauteur minimale supérieure à celle des écrans de portable.
     private var sidebar: some View {
+        VStack(spacing: 0) {
+            sidebarList
+            Divider()
+            sidebarFooter
+        }
+    }
+
+    private var sidebarList: some View {
         List(selection: $appState.sidebarSelection) {
             Section("Bibliothèque") {
                 Label("Tableau de bord", systemImage: "square.grid.2x2")
@@ -70,23 +81,23 @@ struct MainView: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) {
-            VStack(alignment: .leading, spacing: 8) {
-                Button {
-                    createFolder(parentID: nil)
-                } label: {
-                    Label("Nouveau dossier", systemImage: "folder.badge.plus")
-                }
-                .buttonStyle(.borderless)
+    }
 
-                Divider()
-                ScannerStatusLine()
+    private var sidebarFooter: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                createFolder(parentID: nil)
+            } label: {
+                Label("Nouveau dossier", systemImage: "folder.badge.plus")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.bar)
+            .buttonStyle(.borderless)
+
+            Divider()
+            ScannerStatusLine()
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
