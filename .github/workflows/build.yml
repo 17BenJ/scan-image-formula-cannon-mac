@@ -44,14 +44,6 @@ jobs:
           set -o pipefail
           SCANDUO_CAPTURES_DIR="$PWD/captures" swift test --filter InterfaceCaptureTests 2>&1 | tee captures.log
 
-      - name: Mise à disposition des captures
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: captures
-          path: captures/*.png
-          if-no-files-found: ignore
-
       - name: Construction de l'application
         id: app
         env:
@@ -77,6 +69,34 @@ jobs:
           echo "--- diagnose"
           perl -e 'alarm 120; exec @ARGV' "$BRIDGE" diagnose || echo "code de sortie : $?"
 
+      # Lance réellement l'application construite et vérifie qu'elle reste ouverte.
+      - name: Lancement de l'application
+        id: launch
+        if: steps.app.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p captures
+          open build/ScanDuo.app
+          sleep 15
+          if pgrep -x ScanDuo >/dev/null; then
+            echo "ScanDuo est en cours d'exécution."
+          else
+            echo "ScanDuo ne s'est pas lancé ou s'est fermé."
+            ls -la ~/Library/Logs/DiagnosticReports 2>/dev/null || true
+            cat ~/Library/Logs/DiagnosticReports/ScanDuo*.ips 2>/dev/null | head -150 || true
+            exit 1
+          fi
+          screencapture -x captures/9-application-lancee.png || true
+          osascript -e 'tell application "ScanDuo" to quit' || pkill -x ScanDuo || true
+
+      - name: Mise à disposition des captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: captures
+          path: captures/*.png
+          if-no-files-found: ignore
+
       - name: Mise à disposition de l'application
         if: steps.app.outcome == 'success'
         uses: actions/upload-artifact@v4
@@ -99,6 +119,12 @@ jobs:
         if: steps.tests.outcome != 'success'
         run: |
           echo "Les tests automatiques ont échoué : voir l'étape « Tests automatiques »."
+          exit 1
+
+      - name: Résultat du lancement
+        if: steps.app.outcome == 'success' && steps.launch.outcome != 'success'
+        run: |
+          echo "L'application ne s'est pas lancée : voir l'étape « Lancement de l'application »."
           exit 1
 
       # Une version téléchargeable n'est publiée que lorsqu'une étiquette « v… » est poussée.
