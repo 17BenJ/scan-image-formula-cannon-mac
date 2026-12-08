@@ -156,6 +156,9 @@ final class TwainBackend: ScannerBackend {
         if let maxImages = job.maxImages, maxImages > 0 {
             arguments += ["--count", String(maxImages)]
         }
+        if settings.showDriverUI {
+            arguments += ["--ui", "1"]
+        }
 
         var outcome = ScanOutcome()
         var failure: ScanError?
@@ -175,6 +178,8 @@ final class TwainBackend: ScannerBackend {
                         outcome.warnings.append(message)
                         progress(.warning(message))
                     }
+                case "journal":
+                    if let line = event["line"] as? String { progress(.journal(line)) }
                 case "page":
                     guard let path = event["path"] as? String else { return }
                     let page = RawScannedPage(

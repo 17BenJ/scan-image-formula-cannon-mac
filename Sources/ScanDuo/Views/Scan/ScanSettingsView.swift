@@ -10,23 +10,22 @@ struct ScanSettingsView: View {
     @EnvironmentObject var settings: SettingsStore
     @EnvironmentObject var scanner: ScannerManager
 
-    @State private var nextDocumentName = ""
+    /// Noms du prochain document, recalculés à chaque changement de réglage.
+    @State private var nextNaming = DocumentNaming(title: "", jpgBaseName: "")
+    /// Noms des deux premières images du prochain document (aperçu).
+    @State private var nextJPGNames: [String] = []
     @State private var showDiagnostic = false
     @State private var diagnosticText = ""
     @State private var diagnosticRunning = false
 
-    /// Réglages dont dépend le prochain nom de document.
+    /// Réglages dont dépendent les prochains noms de fichiers.
     private struct NamingKey: Equatable {
-        var baseName: String
-        var pdfFolder: String
-        var jpgFolder: String
-        var pdfEnabled: Bool
-        var jpgEnabled: Bool
+        var pdf: PDFSettings
+        var jpg: JPGSettings
     }
 
     private var namingKey: NamingKey {
-        NamingKey(baseName: settings.pdf.baseName, pdfFolder: settings.pdf.folderPath, jpgFolder: settings.jpg.folderPath,
-                  pdfEnabled: settings.pdf.enabled, jpgEnabled: settings.jpg.enabled)
+        NamingKey(pdf: settings.pdf, jpg: settings.jpg)
     }
 
     private var noOutputEnabled: Bool {
@@ -37,8 +36,8 @@ struct ScanSettingsView: View {
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 14) {
                 InputColumn(onDiagnose: runDiagnostic, diagnosticRunning: diagnosticRunning)
-                PDFColumn(nextDocumentName: nextDocumentName, onCounterReset: refreshNextName)
-                JPGColumn(nextDocumentName: nextDocumentName)
+                PDFColumn(nextDocumentName: nextNaming.title, onCounterReset: refreshNextName)
+                JPGColumn(nextNaming: nextNaming, nextFileNames: nextJPGNames)
             }
             .padding(14)
 
@@ -115,23 +114,30 @@ struct ScanSettingsView: View {
     }
 
     private var nextFilesSummary: String {
-        guard !nextDocumentName.isEmpty else { return "" }
+        guard !nextNaming.title.isEmpty else { return "" }
         var parts: [String] = []
         if settings.pdf.enabled {
             parts.append(settings.pdf.multipage
-                ? FileNaming.pdfFileName(title: nextDocumentName)
-                : FileNaming.pageFileName(base: nextDocumentName, page: 1, separator: settings.jpg.pageSeparator,
-                                          digits: settings.jpg.pageDigits, fileExtension: "pdf"))
+                ? FileNaming.pdfFileName(title: nextNaming.title)
+                : (FileNaming.pageFileNames(base: nextNaming.title, count: 1, numbering: settings.jpg.pageNumbering,
+                                            fileExtension: "pdf", existingIn: settings.pdf.folderURL).first ?? ""))
         }
-        if settings.jpg.enabled {
-            parts.append(FileNaming.jpgFileName(base: nextDocumentName, page: 1, settings: settings.jpg) + "…")
+        if settings.jpg.enabled, let first = nextJPGNames.first {
+            parts.append(first + "…")
         }
         return parts.joined(separator: "  +  ")
     }
 
+    /// Recalcule les noms du prochain document d'après les réglages et les fichiers déjà présents.
     private func refreshNextName() {
-        let base = settings.pdf.baseName
-        nextDocumentName = FileNaming.documentName(base: base, number: settings.nextDocumentNumber(base: base))
+        let naming = settings.nextNaming()
+        nextNaming = naming
+        let folder = settings.jpg.subfolderPerDocument
+            ? settings.jpg.folderURL.appendingPathComponent(FileNaming.sanitize(naming.jpgBaseName), isDirectory: true)
+            : settings.jpg.folderURL
+        nextJPGNames = FileNaming.pageFileNames(base: naming.jpgBaseName, count: 2,
+                                                numbering: settings.jpg.pageNumbering,
+                                                fileExtension: "jpg", existingIn: folder)
     }
 
     // MARK: - Diagnostic
@@ -209,6 +215,10 @@ private struct InputColumn: View {
 
             Divider()
 
+            ScannerButtonRow(button: scanner.button)
+
+            Divider()
+
             scanOptions
             blankPageOptions
         }
@@ -259,6 +269,18 @@ private struct InputColumn: View {
             .toggleStyle(.switch)
             .help("Demande au pilote du scanner de redresser les feuilles passées de travers")
 
+        Divider()
+
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Fenêtre de réglages du pilote Canon", isOn: $settings.input.showDriverUI)
+                .toggleStyle(.switch)
+            Text(settings.input.showDriverUI
+                 ? "À chaque numérisation, la fenêtre du pilote Canon s'ouvre : choisissez-y vos réglages (recto verso, format…) puis lancez la numérisation depuis cette fenêtre. Les pages reviennent ensuite dans ScanDuo."
+                 : "Désactivée : ScanDuo règle lui-même le scanner. Activez-la si le pilote n'applique pas un réglage (recto verso, par exemple).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder
@@ -278,6 +300,66 @@ private struct InputColumn: View {
     private func signed(_ value: Double) -> String {
         let rounded = Int(value.rounded())
         return rounded > 0 ? "+\(rounded)" : "\(rounded)"
+    }
+}
+
+/// Option « bouton Start du scanner » et état de l'écoute.
+@MainActor
+private struct ScannerButtonRow: View {
+    @EnvironmentObject var settings: SettingsStore
+    @ObservedObject var button: ScannerButtonWatcher
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Numériser avec le bouton Start du scanner", isOn: $settings.input.startWithScannerButton)
+                .toggleStyle(.switch)
+                .help("Un appui sur le bouton Start du scanner lance la numérisation avec les réglages de cette fenêtre, comme le bouton « Numériser »")
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: statusIcon)
+                    .foregroundStyle(statusColor)
+                Text(statusText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var statusIcon: String {
+        switch button.state {
+        case .listening: return "dot.radiowaves.left.and.right"
+        case .unavailable: return "exclamationmark.triangle.fill"
+        case .disabled: return "minus.circle"
+        default: return "hourglass"
+        }
+    }
+
+    private var statusColor: Color {
+        switch button.state {
+        case .listening: return .green
+        case .unavailable: return .orange
+        default: return .secondary
+        }
+    }
+
+    private var statusText: String {
+        switch button.state {
+        case .disabled:
+            return "Désactivé : le bouton Start du scanner est sans effet dans ScanDuo."
+        case .waitingForScanner:
+            return "En attente : le scanner n'est pas branché ou pas allumé."
+        case .starting:
+            return "Connexion au panneau de commande du scanner…"
+        case .paused:
+            return "Écoute suspendue pendant que le scanner travaille."
+        case .listening:
+            let presses = button.pressCount
+            return presses == 0
+                ? "À l'écoute : placez vos feuilles puis appuyez sur Start, ScanDuo numérise avec ces réglages."
+                : "À l'écoute — \(presses) appui\(presses > 1 ? "s" : "") reçu\(presses > 1 ? "s" : "") depuis le lancement."
+        case .unavailable(let reason):
+            return reason
+        }
     }
 }
 
@@ -427,6 +509,23 @@ private struct PDFColumn: View {
                 SettingRow(label: "Nom du fichier") {
                     TextField("Document", text: $settings.pdf.baseName)
                         .textFieldStyle(.roundedBorder)
+
+                    Toggle("Ajouter un numéro de document", isOn: $settings.pdf.addNumber)
+                        .help("Activé : un numéro qui augmente à chaque document est ajouté après le nom. Désactivé : le nom est utilisé tel quel.")
+
+                    if settings.pdf.addNumber {
+                        HStack(spacing: 8) {
+                            Text("Séparateur")
+                                .foregroundStyle(.secondary)
+                            TextField("_", text: $settings.pdf.numberSeparator)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(maxWidth: 70)
+                            Stepper(value: $settings.pdf.numberDigits, in: 1...6) {
+                                Text("\(settings.pdf.numberDigits) chiffre\(settings.pdf.numberDigits > 1 ? "s" : "")")
+                            }
+                        }
+                    }
+
                     HStack(spacing: 6) {
                         Text("Prochain fichier :")
                             .foregroundStyle(.secondary)
@@ -436,19 +535,27 @@ private struct PDFColumn: View {
                             .truncationMode(.middle)
                     }
                     .font(.callout)
-                    Button("Reprendre la numérotation d'après les fichiers présents") {
-                        let confirmed = Dialogs.confirm(
-                            "Reprendre la numérotation ?",
-                            "Le numéro mémorisé pour « \(settings.pdf.baseName) » sera oublié. Le prochain numéro suivra le plus grand numéro encore présent dans les dossiers de destination ; aucun fichier existant ne sera écrasé.",
-                            confirmTitle: "Reprendre la numérotation"
-                        )
-                        if confirmed {
-                            settings.resetCounter(base: settings.pdf.baseName)
-                            onCounterReset()
+
+                    if settings.pdf.addNumber {
+                        Button("Reprendre la numérotation d'après les fichiers présents") {
+                            let confirmed = Dialogs.confirm(
+                                "Reprendre la numérotation ?",
+                                "Le numéro mémorisé pour « \(settings.pdf.baseName) » sera oublié. Le prochain numéro suivra le plus grand numéro encore présent dans les dossiers de destination ; aucun fichier existant ne sera écrasé.",
+                                confirmTitle: "Reprendre la numérotation"
+                            )
+                            if confirmed {
+                                settings.resetCounter(base: settings.pdf.baseName)
+                                onCounterReset()
+                            }
                         }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                    } else {
+                        Text("Sans numéro, le nom est utilisé tel quel. Si un fichier porte déjà ce nom, ScanDuo vous demande d'en choisir un autre : rien n'est jamais écrasé.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .buttonStyle(.link)
-                    .font(.caption)
                 }
 
                 FolderRow(label: "Dossier de destination", path: $settings.pdf.folderPath,
@@ -465,7 +572,22 @@ private struct PDFColumn: View {
 private struct JPGColumn: View {
     @EnvironmentObject var settings: SettingsStore
 
-    let nextDocumentName: String
+    let nextNaming: DocumentNaming
+    /// Noms des deux premières images du prochain document.
+    let nextFileNames: [String]
+
+    /// true lorsque le nom des images contient le numéro du document.
+    private var nameHasDocumentNumber: Bool { nextNaming.jpgHasNumber }
+
+    private var namingHelp: String {
+        if !settings.jpg.addPageNumber {
+            return "Sans numéro de page, la première image porte exactement le nom choisi. Deux fichiers ne pouvant pas porter le même nom, les pages suivantes reçoivent leur rang (2, 3…)."
+        }
+        if nameHasDocumentNumber {
+            return "Chaque document a son propre numéro : les pages sont numérotées à partir de 1."
+        }
+        return "Sans numéro de document, la numérotation des pages continue après les images de même nom déjà présentes dans le dossier."
+    }
 
     var body: some View {
         SettingsColumn(title: "Sortie JPG", subtitle: "Une image par page", systemImage: "photo.on.rectangle") {
@@ -496,21 +618,43 @@ private struct JPGColumn: View {
 
                 Divider()
 
-                SettingRow(label: "Nommage automatique des pages",
-                           help: "Le nom suit toujours celui du PDF : même numéro de document, puis numéro de page.") {
-                    HStack(spacing: 8) {
-                        Text("Séparateur")
-                            .foregroundStyle(.secondary)
-                        TextField("_Page_", text: $settings.jpg.pageSeparator)
+                SettingRow(label: "Nom des images") {
+                    Picker("Nom des images", selection: $settings.jpg.sameNameAsDocument) {
+                        Text("Même nom que le PDF").tag(true)
+                        Text("Nom personnalisé").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+
+                    if !settings.jpg.sameNameAsDocument {
+                        TextField("Image", text: $settings.jpg.baseName)
                             .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 110)
-                        Stepper(value: $settings.jpg.pageDigits, in: 1...6) {
-                            Text("\(settings.jpg.pageDigits) chiffre\(settings.jpg.pageDigits > 1 ? "s" : "")")
+                        Toggle("Ajouter le numéro du document", isOn: $settings.jpg.addDocumentNumber)
+                            .help("Ajoute après le nom le même numéro que celui du document, au format réglé dans la colonne PDF")
+                    }
+                }
+
+                SettingRow(label: "Numéro de page", help: namingHelp) {
+                    Toggle("Ajouter un numéro de page", isOn: $settings.jpg.addPageNumber)
+                    if settings.jpg.addPageNumber {
+                        HStack(spacing: 8) {
+                            Text("Séparateur")
+                                .foregroundStyle(.secondary)
+                            TextField("aucun", text: $settings.jpg.pageSeparator)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(maxWidth: 110)
+                            Stepper(value: $settings.jpg.pageDigits, in: 1...6) {
+                                Text("\(settings.jpg.pageDigits) chiffre\(settings.jpg.pageDigits > 1 ? "s" : "")")
+                            }
                         }
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(FileNaming.jpgFileName(base: nextDocumentName, page: 1, settings: settings.jpg))
-                        Text(FileNaming.jpgFileName(base: nextDocumentName, page: 2, settings: settings.jpg))
+                        Text("Prochaines images :")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        ForEach(nextFileNames, id: \.self) { name in
+                            Text(name)
+                        }
                     }
                     .font(.callout.monospaced())
                     .lineLimit(1)

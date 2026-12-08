@@ -15,6 +15,8 @@ struct ScannerEnvironment: Equatable {
     var canonScannerConnected = false
     /// Nom USB du scanner Canon branché, s'il y en a un.
     var connectedScannerName: String?
+    /// Identifiant USB (produit) du DR-C225 branché, nil s'il n'y en a pas.
+    var connectedProductID: Int?
 
     /// Tout est prêt pour numériser avec le Canon.
     var isReadyForCanon: Bool {
@@ -32,9 +34,15 @@ final class ScannerManager: ObservableObject {
     @Published private(set) var pagesAcquired = 0
     @Published private(set) var environment = ScannerEnvironment()
 
+    /// Journal des échanges avec le pilote lors de la dernière numérisation (joint au diagnostic).
+    @Published private(set) var lastScanJournal: [String] = []
+    private(set) var lastScanDate: Date?
+
     let twain = TwainBackend()
     let imageCapture = ImageCaptureBackend()
     let usb = USBMonitor()
+    /// Écoute du bouton Start du scanner.
+    let button = ScannerButtonWatcher()
 
     private var refreshPending = false
 
@@ -65,6 +73,7 @@ final class ScannerManager: ObservableObject {
         updated.isAppleSilicon = TwainBackend.isAppleSilicon
         updated.canonScannerConnected = usb.isDRC225Connected
         updated.connectedScannerName = usb.canonScanners.first?.name
+        updated.connectedProductID = usb.isDRC225Connected ? USBMonitor.drC225ProductID : nil
         if updated != environment { environment = updated }
     }
 
@@ -121,23 +130,44 @@ final class ScannerManager: ObservableObject {
         isScanning = true
         pagesAcquired = 0
         statusMessage = "Connexion au scanner…"
+        var journal: [String] = []
+        // Le pilote a besoin d'un accès exclusif au scanner : l'écoute du bouton Start est suspendue.
+        await button.suspend()
         defer {
             isScanning = false
             statusMessage = ""
+            lastScanJournal = journal
+            lastScanDate = Date()
+            button.resume()
         }
         return try await backend(for: device).scan(device: device, job: job) { [weak self] progress in
             guard let self else { return }
             switch progress {
             case .message(let message):
                 self.statusMessage = message
-            case .page:
+            case .page(let page):
                 self.pagesAcquired += 1
                 self.statusMessage = self.pagesAcquired == 1
                     ? "1 image reçue du scanner…"
                     : "\(self.pagesAcquired) images reçues du scanner…"
-            case .warning:
-                break
+                journal.append("Image \(self.pagesAcquired) : \(page.width) × \(page.height) px à \(page.dpi) ppp")
+            case .warning(let message):
+                journal.append("AVERTISSEMENT : \(message)")
+            case .journal(let line):
+                journal.append(line)
             }
+        }
+    }
+
+    /// État de l'écoute du bouton Start, en clair.
+    var buttonStateDescription: String {
+        switch button.state {
+        case .disabled: return "désactivée dans les réglages"
+        case .waitingForScanner: return "en attente du scanner (non branché)"
+        case .starting: return "démarrage"
+        case .paused: return "suspendue pendant l'utilisation du scanner"
+        case .listening: return "active"
+        case .unavailable(let reason): return "impossible — \(reason)"
         }
     }
 
@@ -169,6 +199,34 @@ final class ScannerManager: ObservableObject {
             }
         }
         lines.append("Scanners proposés par l'application : \(devices.isEmpty ? "aucun" : devices.map { "\($0.name) [\($0.kindLabel)]" }.joined(separator: ", "))")
+        lines.append("")
+        lines.append("=== Journal de la dernière numérisation ===")
+        if lastScanJournal.isEmpty {
+            lines.append("Aucune numérisation depuis le lancement de ScanDuo. Numérisez une fois puis relancez ce diagnostic pour obtenir le journal.")
+        } else {
+            if let lastScanDate {
+                lines.append("Numérisation du \(lastScanDate.formatted(date: .abbreviated, time: .standard))")
+            }
+            lines.append(contentsOf: lastScanJournal)
+        }
+
+        // Le pilote et la lecture du panneau exigent chacun un accès exclusif : l'écoute du bouton est suspendue.
+        let buttonStateBefore = buttonStateDescription
+        await button.suspend()
+        defer { button.resume() }
+
+        lines.append("")
+        lines.append("=== Bouton Start du scanner ===")
+        lines.append("Module d'écoute : \(ScannerButtonWatcher.helperURL?.path ?? "ABSENT")")
+        lines.append("État de l'écoute avant le diagnostic : \(buttonStateBefore)")
+        lines.append("Appuis reçus depuis le lancement : \(button.pressCount)")
+        if let productID = environment.connectedProductID {
+            let reading = await ScannerButtonWatcher.probe(productID: productID)
+            lines.append("Lecture du panneau de commande : \(reading)")
+        } else {
+            lines.append("Lecture du panneau de commande : non effectuée (aucun DR-C225 branché)")
+        }
+
         lines.append("")
         lines.append("=== Rapport du module TWAIN ===")
         if environment.bridgePresent && environment.rosettaAvailable {

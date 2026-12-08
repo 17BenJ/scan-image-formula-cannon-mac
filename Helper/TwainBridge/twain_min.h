@@ -288,6 +288,15 @@ typedef TW_UINT16 (*DSMENTRYPROC)(TW_IDENTITY *pOrigin, TW_IDENTITY *pDest,
 #define TWAS_NONE       0
 #define TWAS_AUTO       1
 
+/* ICAP_AUTODISCARDBLANKPAGES */
+#define TWBP_DISABLE    (-2)
+#define TWBP_AUTO       (-1)
+
+/* CAP_DUPLEX */
+#define TWDX_NONE         0
+#define TWDX_1PASSDUPLEX  1
+#define TWDX_2PASSDUPLEX  2
+
 #define TWSS_NONE          0
 #define TWSS_A4            1
 #define TWSS_JISB5         2

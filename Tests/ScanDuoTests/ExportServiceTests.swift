@@ -75,6 +75,39 @@ final class ExportServiceTests: XCTestCase {
                        ["Contrat images_Page_001.jpg", "Contrat images_Page_002.jpg"])
     }
 
+    /// Nom exact des images, un seul chiffre, pas de numéro de document : la numérotation continue
+    /// d'une numérisation à l'autre au lieu d'écraser ou de bloquer.
+    func testExactJPGNamesContinueAcrossScans() throws {
+        var request = makeRequest(pages: try makePages(2), title: "Cartes_001")
+        request.jpgBaseName = "Carte"
+        request.jpg.pageSeparator = " "
+        request.jpg.pageDigits = 1
+        let first = try ExportService.export(request) { _, _ in }
+        XCTAssertEqual(first.jpgURLs.map(\.lastPathComponent), ["Carte 1.jpg", "Carte 2.jpg"])
+
+        request.title = "Cartes_002"
+        let second = try ExportService.export(request) { _, _ in }
+        XCTAssertEqual(second.pdfURLs.map(\.lastPathComponent), ["Cartes_002.pdf"])
+        XCTAssertEqual(second.jpgURLs.map(\.lastPathComponent), ["Carte 3.jpg", "Carte 4.jpg"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: first.jpgURLs[0].path))
+    }
+
+    /// Sans numéro de page, une numérisation d'une page donne exactement le nom choisi.
+    func testJPGWithoutPageNumber() throws {
+        var request = makeRequest(pages: try makePages(1), title: "Portrait")
+        request.jpg.addPageNumber = false
+        let result = try ExportService.export(request) { _, _ in }
+        XCTAssertEqual(result.pdfURLs.map(\.lastPathComponent), ["Portrait.pdf"])
+        XCTAssertEqual(result.jpgURLs.map(\.lastPathComponent), ["Portrait.jpg"])
+
+        // Le même nom une seconde fois : rien n'est écrasé, l'enregistrement est refusé.
+        XCTAssertThrowsError(try ExportService.export(request) { _, _ in }) { error in
+            guard case ExportError.fileExists = error else {
+                return XCTFail("Erreur inattendue : \(error)")
+            }
+        }
+    }
+
     func testExistingFilesAreNeverOverwritten() throws {
         let request = makeRequest(pages: try makePages(1))
         _ = try ExportService.export(request) { _, _ in }

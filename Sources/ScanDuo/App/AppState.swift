@@ -27,6 +27,8 @@ final class AppState: ObservableObject {
     @Published private(set) var isExporting = false
     @Published private(set) var exportProgress: Double = 0
     @Published private(set) var exportMessage = ""
+    /// Fichiers en cours d'écriture pendant l'enregistrement (nil le reste du temps).
+    @Published private(set) var exportPlan: (pdf: [URL], jpg: [URL])?
     /// Avertissements de la dernière numérisation (affichés dans la fenêtre d'édition).
     @Published var scanNotices: [String] = []
 
@@ -35,6 +37,8 @@ final class AppState: ObservableObject {
     @Published var searchText = ""
     /// Dernier document enregistré, mis en évidence dans la bibliothèque.
     @Published var lastSavedDocumentID: UUID?
+
+    private var cancellables = Set<AnyCancellable>()
 
     convenience init() {
         self.init(settings: SettingsStore(), library: LibraryStore())
@@ -48,6 +52,19 @@ final class AppState: ObservableObject {
         scanner = ScannerManager()
         windows = WindowCoordinator()
         windows.appState = self
+
+        // Bouton Start du scanner : écouté tant que l'option est activée et qu'un DR-C225 est branché.
+        scanner.button.onStartPressed = { [weak self] in
+            self?.scannerStartButtonPressed()
+        }
+        Publishers.CombineLatest(
+            settings.$input.map(\.startWithScannerButton).removeDuplicates(),
+            scanner.$environment.map(\.connectedProductID).removeDuplicates()
+        )
+        .sink { [weak self] enabled, productID in
+            self?.scanner.button.configure(enabled: enabled, productID: productID)
+        }
+        .store(in: &cancellables)
     }
 
     /// true pendant toute opération qui occupe le scanner ou le disque.
@@ -65,6 +82,19 @@ final class AppState: ObservableObject {
         Task { await performNewScan() }
     }
 
+    /// Appui sur le bouton Start du scanner : même effet que le bouton « Numériser » des réglages,
+    /// avec les réglages mémorisés.
+    private func scannerStartButtonPressed() {
+        guard settings.input.startWithScannerButton, !isBusy else { return }
+        // Les messages et la progression doivent être visibles : ScanDuo passe au premier plan.
+        if NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            windows.showMainWindow()
+        }
+        startScan()
+    }
+
     private func performNewScan() async {
         if session != nil {
             windows.showEditor()
@@ -73,18 +103,21 @@ final class AppState: ObservableObject {
             return
         }
         guard !isBusy else { return }
+        guard settings.pdf.enabled || settings.jpg.enabled else {
+            Dialogs.error("Aucune sortie activée",
+                          "Les sorties PDF et JPG sont toutes deux désactivées. Activez au moins l'une d'elles dans les réglages du scanner.")
+            return
+        }
         guard let device = selectedDevice else {
             Dialogs.error("Aucun scanner disponible", noScannerExplanation)
             return
         }
 
         let input = settings.input
-        let baseName = settings.pdf.baseName
-        let number = settings.nextDocumentNumber(base: baseName)
         let directory = DefaultLocations.sessionsRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let newSession = ScanSession(directory: directory, inputSettings: input, device: device,
-                                     baseName: baseName, documentNumber: number)
+                                     naming: settings.nextNaming())
         scanNotices = []
 
         do {
@@ -262,12 +295,14 @@ final class AppState: ObservableObject {
         guard let session, !isBusy else { return false }
         let request = exportRequest(for: session)
 
+        exportPlan = ExportService.plannedFiles(for: request)
         isExporting = true
         exportProgress = 0
         exportMessage = "Préparation…"
         defer {
             isExporting = false
             exportMessage = ""
+            exportPlan = nil
         }
 
         do {
@@ -290,8 +325,8 @@ final class AppState: ObservableObject {
             document.colorMode = session.inputSettings.colorMode.shortLabel
             library.add(document)
 
-            if session.usesAutomaticTitle || session.title.hasPrefix(FileNaming.documentName(base: session.baseName, number: session.documentNumber)) {
-                settings.commitDocumentNumber(session.documentNumber, base: session.baseName)
+            if let number = session.naming.number, session.keepsAutomaticNumber {
+                settings.commitDocumentNumber(number, base: session.naming.counterBase)
             }
             recordHistory(outcome: .saved, device: session.device, input: session.inputSettings,
                           pageCount: result.pageCount, documentTitle: document.title, documentID: document.id)

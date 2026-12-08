@@ -160,7 +160,7 @@ final class InterfaceCaptureTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let session = ScanSession(directory: directory, inputSettings: settings.input,
                                   device: .twain(sourceName: "Canon DR-C225 TWAIN"),
-                                  baseName: "Document", documentNumber: settings.nextDocumentNumber(base: "Document"))
+                                  naming: settings.nextNaming())
         let texts = ["FACTURE 2026\nÉlectricité", "Détail de la\nconsommation", "Conditions\ngénérales", "Échéancier",
                      "Coupon de\npaiement", "Informations\nutiles"]
         session.pages = texts.enumerated().map { index, text in

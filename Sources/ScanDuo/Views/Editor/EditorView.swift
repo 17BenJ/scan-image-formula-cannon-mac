@@ -63,21 +63,25 @@ struct EditorView: View {
     private var cleanTitle: String { FileNaming.sanitize(session.title) }
     private var cleanJPGName: String { FileNaming.sanitize(session.jpgBaseName) }
 
+    /// Fichiers qui seront créés. Pendant l'enregistrement, la liste établie au départ est conservée :
+    /// les fichiers en cours d'écriture ne doivent pas être pris pour des fichiers déjà présents.
     private var plannedFiles: (pdf: [URL], jpg: [URL]) {
-        ExportService.plannedFiles(for: appState.exportRequest(for: session))
+        appState.exportPlan ?? ExportService.plannedFiles(for: appState.exportRequest(for: session))
     }
 
     private var nothingEnabled: Bool { !settings.pdf.enabled && !settings.jpg.enabled }
 
     /// Raison qui empêche l'enregistrement, ou nil si tout est en ordre.
     private func blockingReason(planned: (pdf: [URL], jpg: [URL])) -> String? {
+        // Pendant l'enregistrement, les fichiers trouvés sur le disque sont ceux que l'on est en train d'écrire.
+        if appState.isExporting { return nil }
         if session.pages.isEmpty { return "Le document ne contient aucune page." }
         if nothingEnabled { return "Les sorties PDF et JPG sont désactivées dans les réglages du scanner." }
         if cleanTitle.isEmpty { return "Le titre du document ne peut pas être vide." }
-        if settings.jpg.enabled, cleanJPGName.isEmpty { return "Le nom de base des images ne peut pas être vide." }
+        if settings.jpg.enabled, cleanJPGName.isEmpty { return "Le nom des images ne peut pas être vide." }
         let fileManager = FileManager.default
         if let existing = (planned.pdf + planned.jpg).first(where: { fileManager.fileExists(atPath: $0.path) }) {
-            return "Un fichier « \(existing.lastPathComponent) » existe déjà dans le dossier de destination : modifiez le nom pour ne rien écraser."
+            return "Un fichier « \(existing.lastPathComponent) » existe déjà dans le dossier de destination : choisissez un autre nom pour ne rien écraser."
         }
         return nil
     }
@@ -98,7 +102,7 @@ struct EditorView: View {
             pageToolbar
             Divider()
             HSplitView {
-                thumbnailPane
+                thumbnailPane(jpgNames: planned.jpg.map(\.lastPathComponent))
                     .frame(minWidth: 300, idealWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
                 previewPane
                     .frame(minWidth: 470, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
@@ -155,14 +159,14 @@ struct EditorView: View {
                 .padding(.bottom, 2)
 
                 VStack(alignment: .leading, spacing: 5) {
-                    Label("Nom de base des images (JPG)", systemImage: "photo.on.rectangle")
+                    Label("Nom des images (JPG)", systemImage: "photo.on.rectangle")
                         .font(.subheadline.weight(.medium))
                     HStack(spacing: 4) {
                         TextField("Nom des images", text: $session.jpgBaseName)
                             .textFieldStyle(.roundedBorder)
                             .font(.title3)
                             .disabled(session.jpgNameLinked)
-                        Text(pageSuffixExample)
+                        Text(pageSuffixExample(planned: planned))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .fixedSize()
@@ -184,6 +188,11 @@ struct EditorView: View {
                         .font(.callout)
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
+                } else if let note = numberingNote(planned: planned) {
+                    Label(note, systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -192,9 +201,23 @@ struct EditorView: View {
         .disabled(appState.isBusy)
     }
 
-    /// « _Page_001.jpg »
-    private var pageSuffixExample: String {
-        FileNaming.jpgFileName(base: "", page: 1, settings: settings.jpg)
+    /// Ce qui suit le nom dans le fichier de la première image : « _Page_001.jpg », « 5.jpg » ou « .jpg ».
+    private func pageSuffixExample(planned: (pdf: [URL], jpg: [URL])) -> String {
+        guard let first = planned.jpg.first?.lastPathComponent, first.hasPrefix(cleanJPGName) else { return ".jpg" }
+        return String(first.dropFirst(cleanJPGName.count))
+    }
+
+    /// Explique une numérotation qui ne commence pas à 1, ou des images sans numéro de page.
+    private func numberingNote(planned: (pdf: [URL], jpg: [URL])) -> String? {
+        guard settings.jpg.enabled, !cleanJPGName.isEmpty else { return nil }
+        if !settings.jpg.addPageNumber {
+            return planned.jpg.count > 1
+                ? "Sans numéro de page, seule la première image porte exactement ce nom : les suivantes reçoivent leur rang (2, 3…)."
+                : nil
+        }
+        let first = FileNaming.pageStem(base: cleanJPGName, index: 0, numbering: settings.jpg.pageNumbering) + ".jpg"
+        guard let actual = planned.jpg.first?.lastPathComponent, actual != first else { return nil }
+        return "Des images portant ce nom existent déjà dans le dossier : la numérotation des pages continue à leur suite."
     }
 
     private func fileRangeText(_ urls: [URL]) -> String {
@@ -353,7 +376,7 @@ struct EditorView: View {
 
     // MARK: - Vignettes
 
-    private var thumbnailPane: some View {
+    private func thumbnailPane(jpgNames: [String]) -> some View {
         Group {
             if session.pages.isEmpty {
                 EmptyStateView(systemImage: "doc.badge.plus",
@@ -365,7 +388,8 @@ struct EditorView: View {
                                                            maximum: settings.thumbnailSize + 48), spacing: 12)],
                               spacing: 12) {
                         ForEach(Array(session.pages.enumerated()), id: \.element.id) { index, page in
-                            thumbnail(for: page, number: index + 1)
+                            thumbnail(for: page, number: index + 1,
+                                      fileName: index < jpgNames.count ? jpgNames[index] : nil)
                         }
                     }
                     .padding(14)
@@ -380,14 +404,12 @@ struct EditorView: View {
         .background(Theme.cardBackground)
     }
 
-    private func thumbnail(for page: ScannedPage, number: Int) -> some View {
+    private func thumbnail(for page: ScannedPage, number: Int, fileName: String?) -> some View {
         let pageID = page.id
         return PageThumbnailCell(
             page: page,
             number: number,
-            fileName: settings.jpg.enabled && !cleanJPGName.isEmpty
-                ? FileNaming.jpgFileName(base: cleanJPGName, page: number, settings: settings.jpg)
-                : nil,
+            fileName: settings.jpg.enabled && !cleanJPGName.isEmpty ? fileName : nil,
             isSelected: selection.contains(pageID),
             isFocused: focusedPage?.id == pageID,
             size: settings.thumbnailSize

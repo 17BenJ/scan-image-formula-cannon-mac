@@ -13,7 +13,7 @@ struct ExportRequest: Sendable {
     var pages: [ExportPageInput]
     /// Titre du document = nom du PDF sans extension.
     var title: String
-    /// Nom de base des JPG (suivi de « _Page_001 », etc.).
+    /// Nom des JPG, avant le numéro de page éventuel.
     var jpgBaseName: String
     var pdf: PDFSettings
     var jpg: JPGSettings
@@ -47,7 +47,7 @@ enum ExportError: LocalizedError {
         case .cannotCreateFolder(let path):
             return "Impossible de créer le dossier de destination « \(path) »."
         case .fileExists(let name):
-            return "Un fichier nommé « \(name) » existe déjà dans le dossier de destination. Modifiez le nom du document pour ne rien écraser."
+            return "Un fichier nommé « \(name) » existe déjà dans le dossier de destination. Rien n'a été écrasé : choisissez un autre nom, ou activez la numérotation automatique dans les réglages."
         case .cannotReadPage(let page):
             return "Impossible de relire l'image de la page \(page)."
         case .cannotWrite(let name):
@@ -61,29 +61,30 @@ enum ExportError: LocalizedError {
 enum ExportService {
 
     /// Chemins des fichiers qui seront créés pour cette demande, dans l'ordre des pages.
+    ///
+    /// Les pages numérotées continuent après les fichiers de même nom déjà présents dans le dossier :
+    /// le résultat dépend donc du contenu du dossier au moment de l'appel.
     static func plannedFiles(for request: ExportRequest) -> (pdf: [URL], jpg: [URL]) {
         var pdfURLs: [URL] = []
         var jpgURLs: [URL] = []
-        let pageCount = request.pages.count
+        let pageCount = max(1, request.pages.count)
+        let numbering = request.jpg.pageNumbering
 
         if request.pdf.enabled {
+            let folder = request.pdf.folderURL
             if request.pdf.multipage {
-                pdfURLs.append(request.pdf.folderURL.appendingPathComponent(FileNaming.pdfFileName(title: request.title)))
+                pdfURLs.append(folder.appendingPathComponent(FileNaming.pdfFileName(title: request.title)))
             } else {
-                for page in 1...max(1, pageCount) {
-                    let name = FileNaming.pageFileName(base: request.title, page: page,
-                                                       separator: request.jpg.pageSeparator,
-                                                       digits: request.jpg.pageDigits, fileExtension: "pdf")
-                    pdfURLs.append(request.pdf.folderURL.appendingPathComponent(name))
-                }
+                pdfURLs = FileNaming.pageFileNames(base: request.title, count: pageCount, numbering: numbering,
+                                                   fileExtension: "pdf", existingIn: folder)
+                    .map { folder.appendingPathComponent($0) }
             }
         }
         if request.jpg.enabled {
             let folder = jpgFolder(for: request)
-            for page in 1...max(1, pageCount) {
-                jpgURLs.append(folder.appendingPathComponent(
-                    FileNaming.jpgFileName(base: request.jpgBaseName, page: page, settings: request.jpg)))
-            }
+            jpgURLs = FileNaming.pageFileNames(base: request.jpgBaseName, count: pageCount, numbering: numbering,
+                                               fileExtension: "jpg", existingIn: folder)
+                .map { folder.appendingPathComponent($0) }
         }
         return (pdfURLs, jpgURLs)
     }

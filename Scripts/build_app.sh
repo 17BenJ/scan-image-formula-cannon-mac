@@ -14,7 +14,7 @@
 # l'application est signée localement (signature « ad hoc »).
 #
 # Variables facultatives :
-#   SCANDUO_VERSION=1.0.0      numéro de version
+#   SCANDUO_VERSION=1.1.0      numéro de version
 #   SCANDUO_BUILD=1            numéro de construction
 #   SCANDUO_NATIVE_ONLY=1      ne compile que pour le processeur de ce Mac (plus rapide)
 #
@@ -23,7 +23,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${SCANDUO_VERSION:-1.0.0}"
+VERSION="${SCANDUO_VERSION:-1.1.0}"
 BUILD_NUMBER="${SCANDUO_BUILD:-1}"
 MIN_MACOS="13.0"
 BUNDLE_ID="com.scanduo.app"
@@ -77,6 +77,16 @@ clang -arch x86_64 -mmacosx-version-min="$MIN_MACOS" \
     -o "$CONTENTS/MacOS/TwainBridge"
 chmod 755 "$CONTENTS/MacOS/TwainBridge"
 
+# --- Écoute du bouton Start du scanner (USB, sans le pilote Canon : binaire universel) ----------
+
+step "Compilation du module d'écoute du bouton Start"
+clang -arch arm64 -arch x86_64 -mmacosx-version-min="$MIN_MACOS" \
+    -O2 -Wall \
+    -framework IOKit -framework CoreFoundation \
+    "$ROOT/Helper/ScanDuoPanel/ScanDuoPanel.c" \
+    -o "$CONTENTS/MacOS/ScanDuoPanel"
+chmod 755 "$CONTENTS/MacOS/ScanDuoPanel"
+
 # --- Icône -------------------------------------------------------------------------------------
 
 step "Création de l'icône"
@@ -108,6 +118,7 @@ printf 'APPL????' > "$CONTENTS/PkgInfo"
 
 step "Signature locale de l'application"
 codesign --force --sign - "$CONTENTS/MacOS/TwainBridge"
+codesign --force --sign - "$CONTENTS/MacOS/ScanDuoPanel"
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict "$APP"
 
@@ -116,6 +127,7 @@ codesign --verify --deep --strict "$APP"
 step "Vérifications"
 lipo -info "$CONTENTS/MacOS/ScanDuo"
 lipo -info "$CONTENTS/MacOS/TwainBridge"
+lipo -info "$CONTENTS/MacOS/ScanDuoPanel"
 if ! lipo -archs "$CONTENTS/MacOS/TwainBridge" | grep -q "x86_64"; then
     echo "Le pont TWAIN doit être un binaire Intel (x86_64)." >&2
     exit 1

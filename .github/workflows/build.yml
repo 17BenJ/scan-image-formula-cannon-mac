@@ -69,6 +69,26 @@ jobs:
           echo "--- diagnose"
           perl -e 'alarm 120; exec @ARGV' "$BRIDGE" diagnose || echo "code de sortie : $?"
 
+      # Module d'écoute du bouton Start : sans scanner sur la machine de construction,
+      # il doit répondre « scanner introuvable » (code 3) sans rester bloqué.
+      - name: Vérification du module d'écoute du bouton Start
+        if: steps.app.outcome == 'success'
+        run: |
+          PANEL="build/ScanDuo.app/Contents/MacOS/ScanDuoPanel"
+          file "$PANEL"
+          lipo -archs "$PANEL"
+          set +e
+          perl -e 'alarm 60; exec @ARGV' "$PANEL" probe
+          CODE=$?
+          echo "code de sortie (processeur natif) : $CODE"
+          perl -e 'alarm 60; exec @ARGV' arch -x86_64 "$PANEL" probe
+          echo "code de sortie (Intel, Rosetta) : $?"
+          set -e
+          if [ "$CODE" != "3" ]; then
+            echo "::error::Le module d'écoute devait répondre « scanner introuvable » (code 3), il a renvoyé $CODE."
+            exit 1
+          fi
+
       # Monte l'image disque livrée et contrôle son contenu et la signature locale de l'application.
       - name: Vérification de l'image disque
         if: steps.app.outcome == 'success'

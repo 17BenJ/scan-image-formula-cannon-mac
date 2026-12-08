@@ -72,9 +72,8 @@ final class ScanSession: ObservableObject, Identifiable {
     /// Réglages utilisés pour la numérisation initiale ; réutilisés pour rescanner une page.
     let inputSettings: InputSettings
     let device: ScannerDevice
-    /// Nom de base (« Document ») et numéro attribués à ce document.
-    let baseName: String
-    let documentNumber: Int
+    /// Noms attribués automatiquement à ce document au moment de la numérisation.
+    let naming: DocumentNaming
 
     @Published var pages: [ScannedPage] = []
 
@@ -85,30 +84,33 @@ final class ScanSession: ObservableObject, Identifiable {
         }
     }
 
-    /// Nom de base des fichiers JPG. Suit automatiquement le titre tant que `jpgNameLinked` est vrai.
+    /// Nom des fichiers JPG, avant le numéro de page. Suit automatiquement le titre tant que `jpgNameLinked` est vrai.
     @Published var jpgBaseName: String
 
     /// Lorsque vrai, modifier le titre du document met à jour le nom des JPG.
-    @Published var jpgNameLinked: Bool = true {
+    @Published var jpgNameLinked: Bool {
         didSet {
             if jpgNameLinked, jpgBaseName != title { jpgBaseName = title }
         }
     }
 
-    init(directory: URL, inputSettings: InputSettings, device: ScannerDevice, baseName: String, documentNumber: Int) {
+    init(directory: URL, inputSettings: InputSettings, device: ScannerDevice, naming: DocumentNaming) {
         self.directory = directory
         self.inputSettings = inputSettings
         self.device = device
-        self.baseName = baseName
-        self.documentNumber = documentNumber
-        let name = FileNaming.documentName(base: baseName, number: documentNumber)
-        self.title = name
-        self.jpgBaseName = name
+        self.naming = naming
+        self.title = naming.title
+        self.jpgBaseName = naming.jpgLinked ? naming.title : naming.jpgBaseName
+        self.jpgNameLinked = naming.jpgLinked
     }
 
-    /// true si le titre est encore celui attribué automatiquement (le numéro sera alors mémorisé).
-    var usesAutomaticTitle: Bool {
-        title == FileNaming.documentName(base: baseName, number: documentNumber)
+    /// true si le numéro de document attribué figure encore dans le nom du PDF ou des images
+    /// (il est alors mémorisé pour que le document suivant reçoive le numéro suivant).
+    var keepsAutomaticNumber: Bool {
+        guard naming.number != nil else { return false }
+        if naming.titleHasNumber, title.hasPrefix(naming.title) { return true }
+        if naming.jpgHasNumber, jpgBaseName.hasPrefix(naming.jpgBaseName) { return true }
+        return false
     }
 
     func page(withID id: UUID) -> ScannedPage? {

@@ -14,10 +14,12 @@
  *   TwainBridge scan --source NOM --out DOSSIER [--prefix P] [--dpi N] [--mode color|gray|bw]
  *                    [--duplex 0|1] [--paper auto|a4|a5|a6|b5|letter|legal|card]
  *                    [--brightness -1000..1000] [--contrast -1000..1000] [--deskew 0|1] [--count N]
+ *                    [--ui 0|1]   (1 : affiche la fenêtre de réglages du pilote ; la numérisation part de là)
  *
  * Sortie de « list » et « scan » : un objet JSON par ligne sur la sortie standard.
  *   {"event":"source","name":"Canon DR-C225 TWAIN",...}
  *   {"event":"status","message":"..."}        {"event":"warning","message":"..."}
+ *   {"event":"journal","line":"CAP_DUPLEXENABLED (0x1013) ← 1 : accepté ; valeur en vigueur 1"}
  *   {"event":"applied","brightness":true,"contrast":true}
  *   {"event":"page","index":1,"path":"/.../p_0001.tiff","width":2480,"height":3508,"dpi":300}
  *   {"event":"error","code":"no_paper","message":"..."}
@@ -68,6 +70,8 @@ static int gOptBrightness = 0;
 static int gOptContrast = 0;
 static BOOL gOptDeskew = YES;
 static int gOptCount = -1;
+/* YES : la fenêtre de réglages du pilote est affichée et la numérisation est lancée depuis cette fenêtre. */
+static BOOL gOptShowUI = NO;
 
 /* Déroulement de la numérisation. */
 static int gPageIndex = 0;
@@ -79,8 +83,20 @@ static NSString *gFailMessage = nil;
 static NSDate *gEnableDate = nil;
 static dispatch_source_t gWatchdog = nil;
 
+/* Vérification du format des pages reçues. */
+static BOOL gAutoPaperUnconfirmed = NO;   /* détection automatique demandée, non confirmée par le pilote */
+static BOOL gAllPagesStandardSize = YES;  /* toutes les pages reçues ont exactement un format standard */
+static NSString *gStandardSizeName = nil;
+static double gExpectedWidthMM = 0;       /* format fixe demandé (0 = aucun) */
+static double gExpectedHeightMM = 0;
+static int gPagesOffExpectedSize = 0;
+static double gFirstPageWidthMM = 0;
+static double gFirstPageHeightMM = 0;
+
 static void transfer_next(void);
 static void complete_scan(void);
+static void note_page_size(size_t width, size_t height, double xDPI, double yDPI);
+static void report_page_sizes(void);
 
 #pragma mark - Sortie
 
@@ -102,6 +118,16 @@ static void emit_warning(NSString *message) {
 
 static void emit_error(NSString *code, NSString *message) {
     emit(@{@"event": @"error", @"code": code, @"message": message});
+}
+
+/* Journal des échanges avec le pilote : conservé par l'application et joint au diagnostic. */
+static void journal(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
+static void journal(NSString *format, ...) {
+    va_list args;
+    va_start(args, format);
+    NSString *line = [[NSString alloc] initWithFormat:format arguments:args];
+    va_end(args);
+    emit(@{@"event": @"journal", @"line": line});
 }
 
 static void say(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
@@ -338,12 +364,12 @@ static NSString *item_description(const TW_UINT8 *p, TW_UINT16 type) {
     }
 }
 
-/* Règle une capacité avec une valeur unique. Renvoie YES si le pilote l'accepte. */
-static BOOL set_cap(TW_UINT16 cap, TW_UINT16 type, double value) {
+/* Règle une capacité avec une valeur unique. Renvoie le code de retour du pilote. */
+static TW_UINT16 set_cap_rc(TW_UINT16 cap, TW_UINT16 type, double value) {
     TW_HANDLE handle = handle_new(sizeof(TW_ONEVALUE));
-    if (handle == NULL) return NO;
+    if (handle == NULL) return TWRC_FAILURE;
     TW_ONEVALUE *one = (TW_ONEVALUE *)handle_lock(handle);
-    if (one == NULL) { handle_free(handle); return NO; }
+    if (one == NULL) { handle_free(handle); return TWRC_FAILURE; }
     memset(one, 0, sizeof(TW_ONEVALUE));
     one->ItemType = type;
     if (type == TWTY_FIX32) {
@@ -363,7 +389,7 @@ static BOOL set_cap(TW_UINT16 cap, TW_UINT16 type, double value) {
     capability.hContainer = handle;
     TW_UINT16 rc = dsm_source(DG_CONTROL, DAT_CAPABILITY, MSG_SET, &capability);
     handle_free(handle);
-    return rc == TWRC_SUCCESS || rc == TWRC_CHECKSTATUS;
+    return rc;
 }
 
 /* Lit la valeur courante d'une capacité numérique. */
@@ -523,6 +549,53 @@ static NSString *cap_name(TW_UINT16 cap) {
         default:
             return [NSString stringWithFormat:(cap >= 0x8000 ? @"CAPACITÉ PROPRE AU PILOTE 0x%04x" : @"capacité 0x%04x"), cap];
     }
+}
+
+#pragma mark - Réglage vérifié des capacités
+
+/* Résultat d'un réglage : réponse du pilote et valeur réellement en vigueur ensuite. */
+typedef struct {
+    TW_UINT16 rc;        /* code de retour de MSG_SET */
+    TW_UINT16 cc;        /* code de condition lorsque rc != TWRC_SUCCESS */
+    BOOL hasCurrent;     /* la valeur courante a pu être relue */
+    double current;
+} CapResult;
+
+/* Le pilote a répondu favorablement (éventuellement en ajustant la valeur). */
+static BOOL cap_ok(CapResult result) {
+    return result.rc == TWRC_SUCCESS || result.rc == TWRC_CHECKSTATUS;
+}
+
+/* La valeur voulue est bien en vigueur. La valeur relue fait foi ; à défaut, la réponse du pilote. */
+static BOOL cap_is(CapResult result, double wanted) {
+    if (result.hasCurrent) return fabs(result.current - wanted) < 0.01;
+    return cap_ok(result);
+}
+
+/* Règle une capacité, relit sa valeur et consigne le tout dans le journal. */
+static CapResult apply_cap(TW_UINT16 cap, TW_UINT16 type, double value) {
+    CapResult result;
+    memset(&result, 0, sizeof(result));
+    result.rc = set_cap_rc(cap, type, value);
+    if (result.rc != TWRC_SUCCESS) result.cc = source_condition();
+    result.hasCurrent = get_cap_current(cap, &result.current);
+
+    NSString *answer;
+    if (result.rc == TWRC_SUCCESS) answer = @"accepté";
+    else if (result.rc == TWRC_CHECKSTATUS) answer = @"accepté avec ajustement";
+    else answer = [NSString stringWithFormat:@"refusé (%@)", condition_name(result.cc)];
+    NSString *readBack = result.hasCurrent
+        ? [NSString stringWithFormat:@"valeur en vigueur %g", result.current]
+        : @"valeur non relisible";
+    journal(@"%@ (0x%04x) ← %g : %@ ; %@", cap_name(cap), cap, value, answer, readBack);
+    return result;
+}
+
+/* Consigne la valeur courante d'une capacité sans la modifier. */
+static void journal_current(TW_UINT16 cap) {
+    double value = 0;
+    if (get_cap_current(cap, &value)) journal(@"%@ (0x%04x) = %g", cap_name(cap), cap, value);
+    else journal(@"%@ (0x%04x) : non lisible (%@)", cap_name(cap), cap, condition_name(source_condition()));
 }
 
 #pragma mark - Session TWAIN
@@ -978,6 +1051,8 @@ static void transfer_next(void) {
                 NSString *name = [NSString stringWithFormat:@"%@%04d.tiff", gOptPrefix, gPageIndex];
                 NSString *path = [gOptOutDir stringByAppendingPathComponent:name];
                 if (write_tiff(image, path, dpi)) {
+                    double yDPI = fix32_to_double(info.YResolution);
+                    note_page_size(CGImageGetWidth(image), CGImageGetHeight(image), dpi, yDPI > 0 ? yDPI : dpi);
                     emit(@{ @"event": @"page", @"index": @(gPageIndex), @"path": path,
                             @"width": @(CGImageGetWidth(image)), @"height": @(CGImageGetHeight(image)), @"dpi": @(dpi) });
                 } else {
@@ -1018,6 +1093,9 @@ static void complete_scan(void) {
     if (gCancel != 0 && gFailCode == nil) {
         set_failure(@"cancelled", @"Numérisation annulée.");
     }
+    report_page_sizes();
+    journal(@"Images reçues du pilote : %d%@", gPageIndex,
+            gOptDuplex ? @" (recto verso demandé : deux images par feuille attendues)" : @" (recto seul demandé)");
     if (gFailCode != nil) {
         emit_error(gFailCode, gFailMessage ?: @"");
     }
@@ -1038,7 +1116,11 @@ static TW_UINT16 twain_callback(TW_IDENTITY *origin, TW_IDENTITY *destination, T
         case MSG_CLOSEDSREQ:
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (gTransferStarted) return;
-                set_failure(@"driver", @"Le pilote a interrompu la numérisation avant la première page. Vérifiez que des feuilles sont placées dans le chargeur.");
+                if (gOptShowUI) {
+                    set_failure(@"cancelled", @"Fenêtre du pilote fermée sans numériser.");
+                } else {
+                    set_failure(@"driver", @"Le pilote a interrompu la numérisation avant la première page. Vérifiez que des feuilles sont placées dans le chargeur.");
+                }
                 complete_scan();
             });
             break;
@@ -1061,16 +1143,91 @@ static TW_UINT16 paper_code(NSString *paper) {
     return TWSS_A4;
 }
 
+/* Dimensions en millimètres du format fixe demandé (0 si détection automatique). */
+static void paper_millimeters(NSString *paper, double *width, double *height) {
+    *width = 0;
+    *height = 0;
+    if ([paper isEqualToString:@"a4"]) { *width = 210; *height = 297; }
+    else if ([paper isEqualToString:@"a5"]) { *width = 148; *height = 210; }
+    else if ([paper isEqualToString:@"a6"]) { *width = 105; *height = 148; }
+    else if ([paper isEqualToString:@"b5"]) { *width = 182; *height = 257; }
+    else if ([paper isEqualToString:@"letter"]) { *width = 215.9; *height = 279.4; }
+    else if ([paper isEqualToString:@"legal"]) { *width = 215.9; *height = 355.6; }
+    else if ([paper isEqualToString:@"card"]) { *width = 90; *height = 55; }
+}
+
+/* Nom du format standard dont la page a exactement les dimensions (à 2 pixels près), ou nil. */
+static NSString *exact_standard_size(size_t width, size_t height, double xDPI, double yDPI) {
+    struct { const char *name; double w; double h; } formats[] = {
+        { "A4", 210, 297 }, { "US Letter", 215.9, 279.4 }, { "US Legal", 215.9, 355.6 },
+    };
+    for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
+        double w = formats[i].w / 25.4 * xDPI;
+        double h = formats[i].h / 25.4 * yDPI;
+        if (fabs((double)width - w) <= 2.5 && fabs((double)height - h) <= 2.5) {
+            return [NSString stringWithUTF8String:formats[i].name];
+        }
+    }
+    return nil;
+}
+
+/* Compare chaque page reçue au format attendu, pour ne signaler que des écarts réellement constatés. */
+static void note_page_size(size_t width, size_t height, double xDPI, double yDPI) {
+    if (xDPI <= 0 || yDPI <= 0) return;
+    double widthMM = (double)width / xDPI * 25.4;
+    double heightMM = (double)height / yDPI * 25.4;
+    if (gPageIndex == 1) {
+        gFirstPageWidthMM = widthMM;
+        gFirstPageHeightMM = heightMM;
+    }
+    NSString *standard = exact_standard_size(width, height, xDPI, yDPI);
+    if (standard == nil) gAllPagesStandardSize = NO;
+    else if (gStandardSizeName == nil) gStandardSizeName = standard;
+
+    if (gExpectedWidthMM > 0 && gExpectedHeightMM > 0) {
+        /* Tolérance de 6 % : le pilote peut rogner légèrement ou tourner la page. */
+        BOOL upright = fabs(widthMM - gExpectedWidthMM) <= gExpectedWidthMM * 0.06 &&
+                       fabs(heightMM - gExpectedHeightMM) <= gExpectedHeightMM * 0.06;
+        BOOL turned = fabs(widthMM - gExpectedHeightMM) <= gExpectedHeightMM * 0.06 &&
+                      fabs(heightMM - gExpectedWidthMM) <= gExpectedWidthMM * 0.06;
+        if (!upright && !turned) gPagesOffExpectedSize += 1;
+    }
+}
+
+/* Avertissements sur le format, établis d'après les pages réellement reçues. */
+static void report_page_sizes(void) {
+    if (gPageIndex <= 0 || gOptShowUI) return;
+    journal(@"Première page reçue : %.0f × %.0f mm", gFirstPageWidthMM, gFirstPageHeightMM);
+    if (gAutoPaperUnconfirmed && gAllPagesStandardSize && gStandardSizeName != nil) {
+        emit_warning([NSString stringWithFormat:@"Le pilote n'a pas confirmé la détection automatique du format et les pages ont exactement le format %@. Si vos feuilles sont plus petites, choisissez leur format dans les réglages du scanner.", gStandardSizeName]);
+    }
+    if (gPagesOffExpectedSize > 0) {
+        emit_warning([NSString stringWithFormat:@"Le pilote n'a pas appliqué le format de papier demandé (%.0f × %.0f mm) : les pages reçues mesurent %.0f × %.0f mm.",
+                      gExpectedWidthMM, gExpectedHeightMM, gFirstPageWidthMM, gFirstPageHeightMM]);
+    }
+}
+
+/* Avertissement sur un réglage. Sans objet lorsque la fenêtre du pilote est affichée :
+   c'est alors l'utilisateur qui choisit les réglages dans cette fenêtre. */
+static void warn_setting(NSString *message) {
+    if (gOptShowUI) return;
+    emit_warning(message);
+}
+
 static void configure_source(void) {
     double current = 0;
 
+    journal(@"Demande : %d ppp, mode %@, recto verso %@, format %@, redressement %@%@",
+            gOptDPI, gOptMode, gOptDuplex ? @"oui" : @"non", gOptPaper, gOptDeskew ? @"oui" : @"non",
+            gOptShowUI ? @", fenêtre du pilote affichée" : @"");
+
     /* Pas de fenêtre de progression du pilote : l'application affiche la sienne. */
-    set_cap(CAP_INDICATORS, TWTY_BOOL, 0);
+    apply_cap(CAP_INDICATORS, TWTY_BOOL, 0);
 
     /* Mode de transfert : mémoire de préférence, natif en secours. */
-    if (set_cap(ICAP_XFERMECH, TWTY_UINT16, TWSX_MEMORY)) {
+    if (cap_ok(apply_cap(ICAP_XFERMECH, TWTY_UINT16, TWSX_MEMORY))) {
         gXferMech = TWSX_MEMORY;
-    } else if (set_cap(ICAP_XFERMECH, TWTY_UINT16, TWSX_NATIVE)) {
+    } else if (cap_ok(apply_cap(ICAP_XFERMECH, TWTY_UINT16, TWSX_NATIVE))) {
         gXferMech = TWSX_NATIVE;
         emit_warning(@"Le pilote ne propose pas le transfert mémoire : transfert natif utilisé.");
     } else {
@@ -1078,71 +1235,99 @@ static void configure_source(void) {
     }
 
     /* Chargeur automatique. */
-    if (!set_cap(CAP_FEEDERENABLED, TWTY_BOOL, 1)) {
-        emit_warning(@"Le pilote n'a pas confirmé l'activation du chargeur automatique.");
+    if (!cap_ok(apply_cap(CAP_FEEDERENABLED, TWTY_BOOL, 1))) {
+        warn_setting(@"Le pilote n'a pas confirmé l'activation du chargeur automatique.");
     }
-    set_cap(CAP_AUTOFEED, TWTY_BOOL, 1);
+    apply_cap(CAP_AUTOFEED, TWTY_BOOL, 1);
+
+    /* Recto verso : demandé juste après l'activation du chargeur (ordre recommandé par la norme TWAIN),
+       puis vérifié une dernière fois après tous les autres réglages. */
+    journal_current(CAP_DUPLEX);
+    CapResult duplex = apply_cap(CAP_DUPLEXENABLED, TWTY_BOOL, gOptDuplex ? 1 : 0);
+
+    /* Le pilote ne doit écarter aucune face : l'application détecte elle-même les pages blanches. */
+    apply_cap(ICAP_AUTODISCARDBLANKPAGES, TWTY_INT32, TWBP_DISABLE);
 
     /* Mode couleur. */
     int pixelType = TWPT_RGB;
     int bitDepth = 24;
     if ([gOptMode isEqualToString:@"gray"]) { pixelType = TWPT_GRAY; bitDepth = 8; }
     else if ([gOptMode isEqualToString:@"bw"]) { pixelType = TWPT_BW; bitDepth = 1; }
-    if (!set_cap(ICAP_PIXELTYPE, TWTY_UINT16, pixelType)) {
-        emit_warning(@"Le pilote a refusé le mode de couleur demandé : son réglage par défaut est utilisé.");
+    if (!cap_ok(apply_cap(ICAP_PIXELTYPE, TWTY_UINT16, pixelType))) {
+        warn_setting(@"Le pilote a refusé le mode de couleur demandé : son réglage par défaut est utilisé.");
     }
-    set_cap(ICAP_BITDEPTH, TWTY_UINT16, bitDepth);
+    apply_cap(ICAP_BITDEPTH, TWTY_UINT16, bitDepth);
 
     /* Résolution. */
-    set_cap(ICAP_UNITS, TWTY_UINT16, TWUN_INCHES);
-    BOOL xOK = set_cap(ICAP_XRESOLUTION, TWTY_FIX32, gOptDPI);
-    BOOL yOK = set_cap(ICAP_YRESOLUTION, TWTY_FIX32, gOptDPI);
+    apply_cap(ICAP_UNITS, TWTY_UINT16, TWUN_INCHES);
+    BOOL xOK = cap_ok(apply_cap(ICAP_XRESOLUTION, TWTY_FIX32, gOptDPI));
+    BOOL yOK = cap_ok(apply_cap(ICAP_YRESOLUTION, TWTY_FIX32, gOptDPI));
     if (!xOK || !yOK) {
-        emit_warning([NSString stringWithFormat:@"Le pilote a refusé la résolution de %d ppp : sa résolution par défaut est utilisée.", gOptDPI]);
+        warn_setting([NSString stringWithFormat:@"Le pilote a refusé la résolution de %d ppp : sa résolution par défaut est utilisée.", gOptDPI]);
     }
 
     /* Format du papier. */
     if ([gOptPaper isEqualToString:@"auto"]) {
-        BOOL autoOK = set_cap(ICAP_AUTOSIZE, TWTY_UINT16, TWAS_AUTO);
+        BOOL autoOK = cap_is(apply_cap(ICAP_AUTOSIZE, TWTY_UINT16, TWAS_AUTO), TWAS_AUTO);
         if (!autoOK) {
-            autoOK = set_cap(ICAP_AUTOMATICBORDERDETECTION, TWTY_BOOL, 1);
-            if (autoOK) set_cap(ICAP_SUPPORTEDSIZES, TWTY_UINT16, TWSS_NONE);
+            autoOK = cap_is(apply_cap(ICAP_AUTOMATICBORDERDETECTION, TWTY_BOOL, 1), 1);
         }
         if (!autoOK) {
-            set_cap(ICAP_SUPPORTEDSIZES, TWTY_UINT16, TWSS_A4);
-            emit_warning(@"La détection automatique du format n'est pas proposée par le pilote via TWAIN : format A4 utilisé.");
+            /* Le pilote ne propose pas ces réglages par TWAIN. On ne force aucun format : il garde son propre
+               réglage (les pilotes Canon détectent souvent le format d'eux-mêmes). Le résultat est vérifié
+               sur les pages reçues, et un avertissement n'est émis que si elles ont un format fixe. */
+            gAutoPaperUnconfirmed = YES;
+            journal_current(ICAP_SUPPORTEDSIZES);
+            journal_current(ICAP_UNDEFINEDIMAGESIZE);
         }
     } else {
-        set_cap(ICAP_AUTOSIZE, TWTY_UINT16, TWAS_NONE);
-        set_cap(ICAP_AUTOMATICBORDERDETECTION, TWTY_BOOL, 0);
-        if (!set_cap(ICAP_SUPPORTEDSIZES, TWTY_UINT16, paper_code(gOptPaper))) {
-            emit_warning(@"Le pilote a refusé le format de papier demandé : son format par défaut est utilisé.");
+        apply_cap(ICAP_AUTOSIZE, TWTY_UINT16, TWAS_NONE);
+        apply_cap(ICAP_AUTOMATICBORDERDETECTION, TWTY_BOOL, 0);
+        TW_UINT16 wanted = paper_code(gOptPaper);
+        if (!cap_is(apply_cap(ICAP_SUPPORTEDSIZES, TWTY_UINT16, wanted), wanted)) {
+            warn_setting(@"Le pilote a refusé le format de papier demandé : son format par défaut est utilisé.");
+        } else {
+            paper_millimeters(gOptPaper, &gExpectedWidthMM, &gExpectedHeightMM);
         }
-    }
-
-    /* Recto verso. */
-    if (!set_cap(CAP_DUPLEXENABLED, TWTY_BOOL, gOptDuplex ? 1 : 0) && gOptDuplex) {
-        emit_warning(@"Le pilote a refusé le recto verso : numérisation en recto seul.");
     }
 
     /* Luminosité et contraste (-1000 à +1000). S'ils sont refusés, l'application les applique elle-même. */
-    BOOL brightnessOK = set_cap(ICAP_BRIGHTNESS, TWTY_FIX32, gOptBrightness);
-    BOOL contrastOK = set_cap(ICAP_CONTRAST, TWTY_FIX32, gOptContrast);
+    BOOL brightnessOK = cap_ok(apply_cap(ICAP_BRIGHTNESS, TWTY_FIX32, gOptBrightness));
+    BOOL contrastOK = cap_ok(apply_cap(ICAP_CONTRAST, TWTY_FIX32, gOptContrast));
     emit(@{ @"event": @"applied", @"brightness": @(brightnessOK), @"contrast": @(contrastOK) });
 
     /* Redressement automatique. */
-    if (!set_cap(ICAP_AUTOMATICDESKEW, TWTY_BOOL, gOptDeskew ? 1 : 0) && gOptDeskew) {
-        emit_warning(@"Le redressement automatique n'est pas proposé par le pilote via TWAIN.");
+    if (!cap_ok(apply_cap(ICAP_AUTOMATICDESKEW, TWTY_BOOL, gOptDeskew ? 1 : 0)) && gOptDeskew) {
+        warn_setting(@"Le redressement automatique n'est pas proposé par le pilote via TWAIN.");
     }
 
     /* Données non compressées. */
-    set_cap(ICAP_COMPRESSION, TWTY_UINT16, TWCP_NONE);
+    apply_cap(ICAP_COMPRESSION, TWTY_UINT16, TWCP_NONE);
 
     if (get_cap_current(ICAP_PIXELFLAVOR, &current)) gPixelFlavor = (int)current;
     if (get_cap_current(ICAP_BITORDER, &current)) gBitOrder = (int)current;
 
+    /* Recto verso : un autre réglage a pu le modifier, on le redemande si nécessaire. */
+    double wantedDuplex = gOptDuplex ? 1 : 0;
+    double duplexNow = 0;
+    if (get_cap_current(CAP_DUPLEXENABLED, &duplexNow)) {
+        if (fabs(duplexNow - wantedDuplex) > 0.01) {
+            journal(@"CAP_DUPLEXENABLED vaut %g après les autres réglages : nouvelle demande.", duplexNow);
+            duplex = apply_cap(CAP_DUPLEXENABLED, TWTY_BOOL, wantedDuplex);
+        } else {
+            duplex.hasCurrent = YES;
+            duplex.current = duplexNow;
+        }
+    }
+    if (gOptDuplex && !cap_is(duplex, 1)) {
+        NSString *reason = cap_ok(duplex)
+            ? @"le pilote a répondu favorablement mais laisse le recto verso désactivé"
+            : [NSString stringWithFormat:@"réponse du pilote : %@", condition_name(duplex.cc)];
+        warn_setting([NSString stringWithFormat:@"Le pilote du scanner n'a pas activé le recto verso (%@) : seul le recto sera numérisé. Vous pouvez activer « Fenêtre de réglages du pilote Canon » pour choisir le recto verso directement dans le pilote.", reason]);
+    }
+
     /* Nombre d'images : -1 = tout le chargeur. */
-    set_cap(CAP_XFERCOUNT, TWTY_INT16, gOptCount > 0 ? gOptCount : -1);
+    apply_cap(CAP_XFERCOUNT, TWTY_INT16, gOptCount > 0 ? gOptCount : -1);
 }
 
 static void run_scan(void) {
@@ -1185,23 +1370,32 @@ static void run_scan(void) {
     emit_status(@"Réglage du scanner…");
     configure_source();
 
-    /* Chargeur vide : inutile de lancer la numérisation. */
+    /* Chargeur vide : inutile de lancer la numérisation.
+       (Avec la fenêtre du pilote, les feuilles peuvent être placées après son ouverture.) */
     double paperDetectable = 0;
     double feederLoaded = 1;
-    if (get_cap_current(CAP_PAPERDETECTABLE, &paperDetectable) && paperDetectable != 0 &&
+    if (!gOptShowUI &&
+        get_cap_current(CAP_PAPERDETECTABLE, &paperDetectable) && paperDetectable != 0 &&
         get_cap_current(CAP_FEEDERLOADED, &feederLoaded) && feederLoaded == 0) {
         emit_error(@"no_paper", @"Le chargeur est vide.");
         emit(@{ @"event": @"done", @"pages": @0 });
         finish(5);
     }
 
-    emit_status(@"Démarrage de la numérisation…");
     TW_USERINTERFACE ui;
     memset(&ui, 0, sizeof(ui));
-    ui.ShowUI = 0;
+    ui.ShowUI = gOptShowUI ? 1 : 0;
     ui.ModalUI = 0;
     ui.hParent = NULL;
+    if (gOptShowUI) {
+        /* La fenêtre de réglages du pilote passe au premier plan ; la numérisation démarre depuis cette fenêtre. */
+        emit_status(@"Fenêtre du pilote Canon ouverte : choisissez vos réglages puis lancez la numérisation depuis cette fenêtre.");
+        [NSApp activateIgnoringOtherApps:YES];
+    } else {
+        emit_status(@"Démarrage de la numérisation…");
+    }
     rc = dsm_source(DG_CONTROL, DAT_USERINTERFACE, MSG_ENABLEDS, &ui);
+    journal(@"MSG_ENABLEDS (ShowUI=%d) : code %d", ui.ShowUI, rc);
     if (rc != TWRC_SUCCESS && rc != TWRC_CHECKSTATUS) {
         set_failure_from_condition(source_condition(), @"le démarrage de la numérisation");
         emit_error(gFailCode, gFailMessage);
@@ -1221,6 +1415,8 @@ static void run_scan(void) {
             return;
         }
         NSTimeInterval elapsed = -[gEnableDate timeIntervalSinceNow];
+        /* Fenêtre du pilote affichée : l'utilisateur prend le temps qu'il veut ; le pilote prévient par rappel. */
+        if (gOptShowUI && elapsed < 3600) return;
         if (elapsed > 4) {
             /* Certains pilotes ne préviennent pas : on vérifie si une image est prête. */
             TW_IMAGEINFO info;
@@ -1274,6 +1470,7 @@ int main(int argc, const char *argv[]) {
             else if ([option isEqualToString:@"--contrast"]) gOptContrast = argument_value(arguments, &i).intValue;
             else if ([option isEqualToString:@"--deskew"]) gOptDeskew = argument_value(arguments, &i).intValue != 0;
             else if ([option isEqualToString:@"--count"]) gOptCount = argument_value(arguments, &i).intValue;
+            else if ([option isEqualToString:@"--ui"]) gOptShowUI = argument_value(arguments, &i).intValue != 0;
         }
         if (gOptDPI <= 0) gOptDPI = 300;
         if (gOptBrightness < -1000) gOptBrightness = -1000;

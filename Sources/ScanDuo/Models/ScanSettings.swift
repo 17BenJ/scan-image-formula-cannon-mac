@@ -115,6 +115,10 @@ struct InputSettings: Codable, Equatable {
     var skipBlankPages: Bool = true
     /// Sensibilité de la détection des pages blanches, de 0 (prudente) à 100 (agressive).
     var blankSensitivity: Double = 50
+    /// Lance la numérisation lorsque l'on appuie sur le bouton Start du scanner.
+    var startWithScannerButton: Bool = true
+    /// Affiche la fenêtre de réglages du pilote du scanner : la numérisation est lancée depuis cette fenêtre.
+    var showDriverUI: Bool = false
 
     static let dpiChoices = [100, 150, 200, 300, 400, 600]
 
@@ -132,6 +136,8 @@ struct InputSettings: Codable, Equatable {
         autoDeskew = c.value(.autoDeskew, default: true)
         skipBlankPages = c.value(.skipBlankPages, default: true)
         blankSensitivity = c.value(.blankSensitivity, default: 50)
+        startWithScannerButton = c.value(.startWithScannerButton, default: true)
+        showDriverUI = c.value(.showDriverUI, default: false)
     }
 }
 
@@ -198,6 +204,12 @@ struct PDFSettings: Codable, Equatable {
     var ocrLanguage: OCRLanguage = .frenchEnglish
     /// Nom de base des documents : « Document » donne Document_001.pdf, Document_002.pdf…
     var baseName: String = "Document"
+    /// Ajoute automatiquement un numéro de document après le nom. Désactivé : le nom est utilisé tel quel.
+    var addNumber: Bool = true
+    /// Texte inséré entre le nom et le numéro de document.
+    var numberSeparator: String = "_"
+    /// Nombre minimal de chiffres du numéro de document.
+    var numberDigits: Int = FileNaming.documentDigits
     var folderPath: String = PDFSettings.defaultFolder
 
     static var defaultFolder: String {
@@ -220,6 +232,9 @@ struct PDFSettings: Codable, Equatable {
         ocrEnabled = c.value(.ocrEnabled, default: true)
         ocrLanguage = c.value(.ocrLanguage, default: .frenchEnglish)
         baseName = c.value(.baseName, default: "Document")
+        addNumber = c.value(.addNumber, default: true)
+        numberSeparator = c.value(.numberSeparator, default: "_")
+        numberDigits = min(6, max(1, c.value(.numberDigits, default: FileNaming.documentDigits)))
         folderPath = c.value(.folderPath, default: PDFSettings.defaultFolder)
     }
 }
@@ -236,9 +251,17 @@ struct JPGSettings: Codable, Equatable {
     var progressive: Bool = false
     /// Convertit les images JPG en niveaux de gris, quel que soit le mode de numérisation.
     var grayscale: Bool = false
-    /// Texte inséré entre le nom du document et le numéro de page.
+    /// true : les images portent le nom du document (PDF). false : elles portent le nom `baseName`.
+    var sameNameAsDocument: Bool = true
+    /// Nom des images lorsqu'il est indépendant de celui du PDF.
+    var baseName: String = "Image"
+    /// Ajoute le numéro du document après le nom personnalisé des images.
+    var addDocumentNumber: Bool = false
+    /// Ajoute un numéro de page après le nom. Désactivé : la première image porte exactement le nom choisi.
+    var addPageNumber: Bool = true
+    /// Texte inséré entre le nom et le numéro de page.
     var pageSeparator: String = "_Page_"
-    /// Nombre de chiffres du numéro de page.
+    /// Nombre minimal de chiffres du numéro de page.
     var pageDigits: Int = 3
     /// Range les JPG de chaque document dans un sous-dossier portant son nom.
     var subfolderPerDocument: Bool = false
@@ -252,6 +275,11 @@ struct JPGSettings: Codable, Equatable {
 
     var folderURL: URL { URL(fileURLWithPath: folderPath, isDirectory: true) }
 
+    /// Numérotation des pages appliquée aux noms de fichiers.
+    var pageNumbering: PageNumbering {
+        PageNumbering(enabled: addPageNumber, separator: pageSeparator, digits: pageDigits)
+    }
+
     init() {}
 
     init(from decoder: Decoder) throws {
@@ -261,8 +289,12 @@ struct JPGSettings: Codable, Equatable {
         dpi = c.value(.dpi, default: 0)
         progressive = c.value(.progressive, default: false)
         grayscale = c.value(.grayscale, default: false)
+        sameNameAsDocument = c.value(.sameNameAsDocument, default: true)
+        baseName = c.value(.baseName, default: "Image")
+        addDocumentNumber = c.value(.addDocumentNumber, default: false)
+        addPageNumber = c.value(.addPageNumber, default: true)
         pageSeparator = c.value(.pageSeparator, default: "_Page_")
-        pageDigits = c.value(.pageDigits, default: 3)
+        pageDigits = min(6, max(1, c.value(.pageDigits, default: 3)))
         subfolderPerDocument = c.value(.subfolderPerDocument, default: false)
         folderPath = c.value(.folderPath, default: JPGSettings.defaultFolder)
     }

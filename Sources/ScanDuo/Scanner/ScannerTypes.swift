@@ -47,6 +47,8 @@ enum ScanProgress {
     case message(String)
     case page(RawScannedPage)
     case warning(String)
+    /// Ligne du journal des échanges avec le pilote (réglage demandé, réponse, valeur en vigueur).
+    case journal(String)
 }
 
 struct ScanOutcome {

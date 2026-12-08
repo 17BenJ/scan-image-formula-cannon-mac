@@ -17,6 +17,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        // Libère le scanner : l'écoute du bouton Start s'arrête avec l'application.
+        appState.scanner.button.shutdown()
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if appState.isBusy {
             Dialogs.info("Opération en cours",
