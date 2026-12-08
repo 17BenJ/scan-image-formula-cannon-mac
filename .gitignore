@@ -1,0 +1,12 @@
+# Produits de compilation
+.build/
+build/
+.swiftpm/
+*.xcodeproj
+DerivedData/
+
+# Journaux
+*.log
+
+# macOS
+.DS_Store

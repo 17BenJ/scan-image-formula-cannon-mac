@@ -1,0 +1,97 @@
+name: Construire ScanDuo
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: construire-${{ github.ref }}
+  cancel-in-progress: true
+
+
+jobs:
+  build:
+    name: Tests et application
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Récupération des sources
+        uses: actions/checkout@v4
+
+      - name: Outils disponibles
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+          uname -m
+
+      - name: Tests automatiques
+        id: tests
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee test.log
+
+      - name: Construction de l'application
+        id: app
+        env:
+          SCANDUO_BUILD: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            export SCANDUO_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          ./Scripts/build_app.sh 2>&1 | tee build.log
+
+      - name: Vérification du pont TWAIN
+        if: steps.app.outcome == 'success'
+        run: |
+          BRIDGE="build/ScanDuo.app/Contents/MacOS/TwainBridge"
+          file "$BRIDGE"
+          if [ "$(uname -m)" = "arm64" ] && [ ! -e /Library/Apple/usr/libexec/oah/libRosettaRuntime ]; then
+            softwareupdate --install-rosetta --agree-to-license
+          fi
+          # Aucun scanner ni pilote sur la machine de construction : la liste doit simplement être vide.
+          echo "--- list"
+          perl -e 'alarm 120; exec @ARGV' "$BRIDGE" list || echo "code de sortie : $?"
+          echo "--- diagnose"
+          perl -e 'alarm 120; exec @ARGV' "$BRIDGE" diagnose || echo "code de sortie : $?"
+
+      - name: Mise à disposition de l'application
+        if: steps.app.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScanDuo
+          path: |
+            build/*.dmg
+            build/*.zip
+          if-no-files-found: error
+
+      - name: Journaux
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: journaux
+          path: "*.log"
+          if-no-files-found: ignore
+
+      - name: Résultat des tests
+        if: steps.tests.outcome != 'success'
+        run: |
+          echo "Les tests automatiques ont échoué : voir l'étape « Tests automatiques »."
+          exit 1
+
+      # Une version téléchargeable n'est publiée que lorsqu'une étiquette « v… » est poussée.
+      - name: Publication de la version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" build/ScanDuo-*.dmg build/ScanDuo-*.zip \
+            --title "ScanDuo ${GITHUB_REF_NAME#v}" \
+            --notes-file docs/NOTES_DE_VERSION.md
