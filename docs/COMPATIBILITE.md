@@ -72,6 +72,8 @@ Scanner DR-C225 II (USB)
 | Contenu et architecture du pilote Canon | Vérifié sur le paquet officiel |
 | Compilation de l'application et du module Intel sur macOS | Faite automatiquement à chaque modification (GitHub Actions) |
 | Tests automatiques (nommage, double sortie PDF + JPG, OCR, bibliothèque) | Exécutés automatiquement sur macOS |
+| Lancement de l'application construite, affichage des fenêtres, ouverture des réglages par le menu | Vérifié automatiquement sur macOS (captures d'écran contrôlées) |
+| Module Intel : exécution avec Rosetta 2, chargement de `TWAIN.framework`, ouverture du gestionnaire de sources | Vérifié automatiquement sur macOS (sans pilote ni scanner sur la machine de compilation) |
 | Dialogue réel avec le scanner DR-C225 II | À valider sur le Mac relié au scanner, à l'aide du « Diagnostic du scanner » |
 
 ## Sources

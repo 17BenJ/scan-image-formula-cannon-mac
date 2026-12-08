@@ -69,6 +69,22 @@ jobs:
           echo "--- diagnose"
           perl -e 'alarm 120; exec @ARGV' "$BRIDGE" diagnose || echo "code de sortie : $?"
 
+      # Monte l'image disque livrée et contrôle son contenu et la signature locale de l'application.
+      - name: Vérification de l'image disque
+        if: steps.app.outcome == 'success'
+        run: |
+          DMG=$(ls build/ScanDuo-*.dmg | head -1)
+          hdiutil verify "$DMG"
+          MOUNT=$(mktemp -d)
+          hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MOUNT"
+          ls -la "$MOUNT"
+          test -d "$MOUNT/ScanDuo.app"
+          test -L "$MOUNT/Applications"
+          test -f "$MOUNT/Lisez-moi.txt"
+          codesign --verify --deep --strict --verbose=2 "$MOUNT/ScanDuo.app"
+          "$MOUNT/ScanDuo.app/Contents/MacOS/TwainBridge" list; echo "code de sortie du module depuis l'image disque : $?"
+          hdiutil detach "$MOUNT"
+
       # Lance réellement l'application construite et vérifie qu'elle reste ouverte.
       - name: Lancement de l'application
         id: launch
