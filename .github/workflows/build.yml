@@ -37,6 +37,21 @@ jobs:
           set -o pipefail
           swift test 2>&1 | tee test.log
 
+      # Images des fenêtres principales, rendues avec des données d'essai, pour contrôler la mise en page.
+      - name: Captures de l'interface
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          SCANDUO_CAPTURES_DIR="$PWD/captures" swift test --filter InterfaceCaptureTests 2>&1 | tee captures.log
+
+      - name: Mise à disposition des captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: captures
+          path: captures/*.png
+          if-no-files-found: ignore
+
       - name: Construction de l'application
         id: app
         env:

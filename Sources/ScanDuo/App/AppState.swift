@@ -36,13 +36,18 @@ final class AppState: ObservableObject {
     /// Dernier document enregistré, mis en évidence dans la bibliothèque.
     @Published var lastSavedDocumentID: UUID?
 
-    init() {
-        settings = SettingsStore()
-        library = LibraryStore()
+    convenience init() {
+        self.init(settings: SettingsStore(), library: LibraryStore())
+        cleanOrphanSessions()
+    }
+
+    /// Initialiseur avec préférences et bibliothèque fournies (utilisé par les tests automatiques).
+    init(settings: SettingsStore, library: LibraryStore) {
+        self.settings = settings
+        self.library = library
         scanner = ScannerManager()
         windows = WindowCoordinator()
         windows.appState = self
-        cleanOrphanSessions()
     }
 
     /// true pendant toute opération qui occupe le scanner ou le disque.
