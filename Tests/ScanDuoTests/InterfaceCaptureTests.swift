@@ -54,28 +54,28 @@ final class InterfaceCaptureTests: XCTestCase {
         // 2c. Demande affichée par « Rescanner cette page ».
         let secondPage = try XCTUnwrap(session.pages.dropFirst().first)
         try await capture(RescanSheet(session: session, pageID: secondPage.id) { _ in }.injecting(appState),
-                          size: CGSize(width: 520, height: 420), name: "2c-rescanner-cette-page")
+                          size: CGSize(width: 560, height: 300), name: "2c-rescanner-cette-page")
         appState.session = nil
 
         // 3 à 6. Fenêtre principale, avec les dimensions minimales fixées par l'application.
         appState.sidebarSelection = .dashboard
-        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), name: "3-tableau-de-bord")
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), fullSizeContent: true, name: "3-tableau-de-bord")
         appState.sidebarSelection = .documents
-        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), name: "4-mes-documents")
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), fullSizeContent: true, name: "4-mes-documents")
         appState.sidebarSelection = .folders
-        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), name: "5-mes-dossiers")
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), fullSizeContent: true, name: "5-mes-dossiers")
         appState.sidebarSelection = .history
-        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), name: "6-historique")
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), fullSizeContent: true, name: "6-historique")
 
         // 7. Recherche dans le texte des documents.
         appState.sidebarSelection = .documents
         appState.searchText = "facture"
-        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), name: "7-recherche")
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), fullSizeContent: true, name: "7-recherche")
         appState.searchText = ""
 
         // 8. Fenêtre principale à sa taille minimale.
         appState.sidebarSelection = .dashboard
-        try await capture(mainWindowContent(appState), size: CGSize(width: 1000, height: 640), name: "8-tableau-de-bord-taille-minimale")
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1000, height: 640), fullSizeContent: true, name: "8-tableau-de-bord-taille-minimale")
 
         session.deleteFiles()
     }
@@ -169,12 +169,14 @@ final class InterfaceCaptureTests: XCTestCase {
         MainView().injecting(appState).frame(minWidth: 1000, minHeight: 640)
     }
 
-    private func capture<Content: View>(_ view: Content, size: CGSize, name: String) async throws {
+    private func capture<Content: View>(_ view: Content, size: CGSize, fullSizeContent: Bool = false,
+                                        name: String) async throws {
         let hosting = NSHostingView(rootView: view)
         // Comme dans l'application : le contenu impose sa taille minimale, pas sa taille idéale.
         hosting.sizingOptions = [.minSize]
-        let window = CaptureWindow(contentRect: NSRect(origin: .zero, size: size),
-                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+        if fullSizeContent { style.insert(.fullSizeContentView) }
+        let window = CaptureWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: style,
                                    backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = "ScanDuo"

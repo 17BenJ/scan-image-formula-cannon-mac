@@ -101,7 +101,7 @@ struct EditorView: View {
                 thumbnailPane
                     .frame(minWidth: 300, idealWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
                 previewPane
-                    .frame(minWidth: 340, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 470, idealWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
             footer(blockingReason: reason)
@@ -719,33 +719,40 @@ private struct PagePreviewView: View {
                 HStack(spacing: 10) {
                     Text(caption)
                         .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                        .fixedSize()
+                    // Seule information qui se raccourcit quand la place manque.
                     Text("\(page.pixelWidth) × \(page.pixelHeight) px · \(page.dpi) ppp")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                     Spacer(minLength: 8)
-                    Button {
-                        zoom = clamped(zoom / 1.25)
-                    } label: {
-                        Image(systemName: "minus.magnifyingglass")
+                    Group {
+                        Button {
+                            zoom = clamped(zoom / 1.25)
+                        } label: {
+                            Image(systemName: "minus.magnifyingglass")
+                        }
+                        .help("Zoom arrière")
+                        Text("\(Int((fitScale * zoom * 100).rounded())) %")
+                            .font(.callout.monospacedDigit())
+                            .frame(width: 54)
+                        Button {
+                            zoom = clamped(zoom * 1.25)
+                        } label: {
+                            Image(systemName: "plus.magnifyingglass")
+                        }
+                        .help("Zoom avant")
+                        Button("Ajuster") {
+                            zoom = 1
+                        }
+                        .help("Affiche la page entière")
+                        Button("Taille réelle") {
+                            zoom = clamped(1 / max(fitScale, 0.01))
+                        }
+                        .help("Un point de l'image par point de l'écran")
                     }
-                    .help("Zoom arrière")
-                    Text("\(Int((fitScale * zoom * 100).rounded())) %")
-                        .font(.callout.monospacedDigit())
-                        .frame(width: 54)
-                    Button {
-                        zoom = clamped(zoom * 1.25)
-                    } label: {
-                        Image(systemName: "plus.magnifyingglass")
-                    }
-                    .help("Zoom avant")
-                    Button("Ajuster") {
-                        zoom = 1
-                    }
-                    .help("Affiche la page entière")
-                    Button("Taille réelle") {
-                        zoom = clamped(1 / max(fitScale, 0.01))
-                    }
-                    .help("Un point de l'image par point de l'écran")
+                    .fixedSize()
                 }
                 .padding(.horizontal, 14)
                 .frame(height: 45)
