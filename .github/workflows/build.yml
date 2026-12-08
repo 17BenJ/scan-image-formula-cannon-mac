@@ -87,6 +87,18 @@ jobs:
             exit 1
           fi
           screencapture -x captures/9-application-lancee.png || true
+          # Redimensionne la vraie fenêtre, puis ouvre les réglages par le menu, pour contrôler la mise en page.
+          osascript -e 'tell application "System Events" to tell process "ScanDuo"' \
+                    -e 'set frontmost to true' \
+                    -e 'log "taille initiale : " & (item 1 of (get size of window 1)) & "x" & (item 2 of (get size of window 1))' \
+                    -e 'set size of window 1 to {1010, 670}' \
+                    -e 'delay 2' \
+                    -e 'log "taille après redimensionnement : " & (item 1 of (get size of window 1)) & "x" & (item 2 of (get size of window 1))' \
+                    -e 'end tell' || echo "Pilotage de l'interface indisponible sur cette machine."
+          screencapture -x captures/9b-apres-redimensionnement.png || true
+          osascript -e 'tell application "System Events" to tell process "ScanDuo" to click menu item "Réglages du scanner…" of menu "ScanDuo" of menu bar item "ScanDuo" of menu bar 1' || echo "Menu non accessible."
+          sleep 3
+          screencapture -x captures/9c-reglages-reels.png || true
           osascript -e 'tell application "ScanDuo" to quit' || pkill -x ScanDuo || true
 
       - name: Mise à disposition des captures

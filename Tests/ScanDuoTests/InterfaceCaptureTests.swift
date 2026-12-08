@@ -73,6 +73,20 @@ final class InterfaceCaptureTests: XCTestCase {
         try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), fullSizeContent: true, name: "7-recherche")
         appState.searchText = ""
 
+        // Mesures : hauteur que chaque vue réclame quand on lui propose peu de place.
+        appState.sidebarSelection = .dashboard
+        logFittingSize("MainView (tableau de bord)", MainView().injecting(appState))
+        appState.sidebarSelection = .documents
+        logFittingSize("MainView (documents)", MainView().injecting(appState))
+        logFittingSize("DashboardView", DashboardView().injecting(appState))
+        logFittingSize("DocumentListView", DocumentListView(scope: .active).injecting(appState))
+        logFittingSize("FoldersOverviewView", FoldersOverviewView().injecting(appState))
+        logFittingSize("HistoryView", HistoryView().injecting(appState))
+        logFittingSize("ScannerStatusLine", ScannerStatusLine().injecting(appState))
+        appState.sidebarSelection = .dashboard
+        try await capture(MainView().injecting(appState), size: CGSize(width: 1000, height: 640), fullSizeContent: true,
+                          name: "8z-mesure-sans-cadre")
+
         // 8. Fenêtre principale à sa taille minimale.
         appState.sidebarSelection = .dashboard
         try await capture(mainWindowContent(appState), size: CGSize(width: 1000, height: 640), fullSizeContent: true, name: "8-tableau-de-bord-taille-minimale")
@@ -169,6 +183,14 @@ final class InterfaceCaptureTests: XCTestCase {
         MainView().injecting(appState).frame(minWidth: 1000, minHeight: 640)
     }
 
+    private func logFittingSize<Content: View>(_ name: String, _ view: Content) {
+        let controller = NSHostingController(rootView: view)
+        let small = controller.sizeThatFits(in: CGSize(width: 1000, height: 200))
+        let large = controller.sizeThatFits(in: CGSize(width: 1000, height: 2000))
+        print("MESURE \(name) : proposé 1000x200 -> \(Int(small.width))x\(Int(small.height))"
+              + " ; proposé 1000x2000 -> \(Int(large.width))x\(Int(large.height))")
+    }
+
     private func capture<Content: View>(_ view: Content, size: CGSize, fullSizeContent: Bool = false,
                                         name: String) async throws {
         let hosting = NSHostingView(rootView: view)
@@ -207,8 +229,10 @@ final class InterfaceCaptureTests: XCTestCase {
               + " ; écran \(Int(screen.width))x\(Int(screen.height))")
 
         // Le contenu ne doit pas imposer une fenêtre plus grande que celle demandée.
-        XCTAssertLessThanOrEqual(hosting.frame.width, size.width + 1, "\(name) : contenu plus large que la fenêtre")
-        XCTAssertLessThanOrEqual(hosting.frame.height, size.height + 60, "\(name) : contenu plus haut que la fenêtre")
+        if !name.contains("mesure") {
+            XCTAssertLessThanOrEqual(hosting.frame.width, size.width + 1, "\(name) : contenu plus large que la fenêtre")
+            XCTAssertLessThanOrEqual(hosting.frame.height, size.height + 60, "\(name) : contenu plus haut que la fenêtre")
+        }
 
         window.orderOut(nil)
         window.contentView = nil
