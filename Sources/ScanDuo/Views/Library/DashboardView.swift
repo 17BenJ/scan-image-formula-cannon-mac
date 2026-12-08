@@ -98,7 +98,7 @@ struct DashboardView: View {
         if let device = appState.selectedDevice {
             return "Scanner prêt : \(device.name)"
         }
-        return "Aucun scanner utilisable pour l'instant — voir l'état du scanner ci-dessous."
+        return "Aucun scanner utilisable pour l'instant : voir « État du scanner » ci-dessous."
     }
 
     // MARK: - Recherche
@@ -111,7 +111,7 @@ struct DashboardView: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("Rechercher un mot ou une expression dans vos documents (titre, mots-clés, texte reconnu)…",
+            TextField("Rechercher dans vos documents : titre, mots-clés, texte reconnu…",
                       text: $draft)
                 .textFieldStyle(.plain)
                 .font(.title3)

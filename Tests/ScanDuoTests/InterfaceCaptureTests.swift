@@ -39,32 +39,43 @@ final class InterfaceCaptureTests: XCTestCase {
 
         try populate(library: library, settings: settings)
 
-        // 1. Réglages du scanner : trois colonnes.
+        // 1. Réglages du scanner : trois colonnes (taille par défaut, puis taille minimale).
         try await capture(ScanSettingsView().injecting(appState), size: CGSize(width: 1180, height: 760), name: "1-reglages-trois-colonnes")
+        try await capture(ScanSettingsView().injecting(appState), size: CGSize(width: 1040, height: 640), name: "1b-reglages-taille-minimale")
 
-        // 2. Prévisualisation et édition, avec un document de six pages.
+        // 2. Prévisualisation et édition, avec un document de six pages (taille par défaut, puis taille minimale).
         let session = try makeSession(settings: settings)
         appState.session = session
         appState.scanNotices = ["1 page blanche a été ignorée."]
         try await capture(EditorRootView().injecting(appState), size: CGSize(width: 1240, height: 820), name: "2-previsualisation-edition")
-        appState.session = nil
         appState.scanNotices = []
+        try await capture(EditorRootView().injecting(appState), size: CGSize(width: 900, height: 600), name: "2b-edition-taille-minimale")
 
-        // 3 à 6. Fenêtre principale.
+        // 2c. Demande affichée par « Rescanner cette page ».
+        let secondPage = try XCTUnwrap(session.pages.dropFirst().first)
+        try await capture(RescanSheet(session: session, pageID: secondPage.id) { _ in }.injecting(appState),
+                          size: CGSize(width: 520, height: 420), name: "2c-rescanner-cette-page")
+        appState.session = nil
+
+        // 3 à 6. Fenêtre principale, avec les dimensions minimales fixées par l'application.
         appState.sidebarSelection = .dashboard
-        try await capture(MainView().injecting(appState), size: CGSize(width: 1240, height: 800), name: "3-tableau-de-bord")
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), name: "3-tableau-de-bord")
         appState.sidebarSelection = .documents
-        try await capture(MainView().injecting(appState), size: CGSize(width: 1240, height: 800), name: "4-mes-documents")
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), name: "4-mes-documents")
         appState.sidebarSelection = .folders
-        try await capture(MainView().injecting(appState), size: CGSize(width: 1240, height: 800), name: "5-mes-dossiers")
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), name: "5-mes-dossiers")
         appState.sidebarSelection = .history
-        try await capture(MainView().injecting(appState), size: CGSize(width: 1240, height: 800), name: "6-historique")
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), name: "6-historique")
 
         // 7. Recherche dans le texte des documents.
         appState.sidebarSelection = .documents
         appState.searchText = "facture"
-        try await capture(MainView().injecting(appState), size: CGSize(width: 1240, height: 800), name: "7-recherche")
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1240, height: 800), name: "7-recherche")
         appState.searchText = ""
+
+        // 8. Fenêtre principale à sa taille minimale.
+        appState.sidebarSelection = .dashboard
+        try await capture(mainWindowContent(appState), size: CGSize(width: 1000, height: 640), name: "8-tableau-de-bord-taille-minimale")
 
         session.deleteFiles()
     }
@@ -142,7 +153,7 @@ final class InterfaceCaptureTests: XCTestCase {
                                   baseName: "Document", documentNumber: settings.nextDocumentNumber(base: "Document"))
         let texts = ["FACTURE 2026\nÉlectricité", "Détail de la\nconsommation", "Conditions\ngénérales", "Échéancier",
                      "Coupon de\npaiement", "Informations\nutiles"]
-        session.pages = try texts.enumerated().map { index, text in
+        session.pages = texts.enumerated().map { index, text in
             let url = directory.appendingPathComponent("page_\(index + 1).tiff")
             let image = TestSupport.makePageImage(width: 1240, height: 1754, text: "\(text)\nPage \(index + 1)")
             XCTAssertTrue(ImageProcessing.writeTIFF(image, to: url, dpi: 150))
@@ -153,16 +164,23 @@ final class InterfaceCaptureTests: XCTestCase {
 
     // MARK: - Capture
 
+    /// Contenu de la fenêtre principale, tel que `ScanDuoApp` le présente.
+    private func mainWindowContent(_ appState: AppState) -> some View {
+        MainView().injecting(appState).frame(minWidth: 1000, minHeight: 640)
+    }
+
     private func capture<Content: View>(_ view: Content, size: CGSize, name: String) async throws {
         let hosting = NSHostingView(rootView: view)
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                              backing: .buffered, defer: false)
+        // Comme dans l'application : le contenu impose sa taille minimale, pas sa taille idéale.
+        hosting.sizingOptions = [.minSize]
+        let window = CaptureWindow(contentRect: NSRect(origin: .zero, size: size),
+                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                   backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = "ScanDuo"
         window.contentView = hosting
         window.setContentSize(size)
-        window.center()
+        window.setFrameOrigin(NSPoint(x: 0, y: 0))
         window.orderFrontRegardless()
 
         // Laisse à l'interface le temps de se mettre en page et de charger ses images.
@@ -178,7 +196,26 @@ final class InterfaceCaptureTests: XCTestCase {
         let data = try XCTUnwrap(representation.representation(using: .png, properties: [:]))
         try data.write(to: output.appendingPathComponent("\(name).png"))
 
+        let screen = NSScreen.main?.frame.size ?? .zero
+        print("CAPTURE \(name) : demandé \(Int(size.width))x\(Int(size.height))"
+              + " ; fenêtre \(Int(window.frame.width))x\(Int(window.frame.height))"
+              + " ; contenu \(Int(hosting.frame.width))x\(Int(hosting.frame.height))"
+              + " ; minimum \(Int(window.contentMinSize.width))x\(Int(window.contentMinSize.height))"
+              + " ; idéal \(Int(hosting.fittingSize.width))x\(Int(hosting.fittingSize.height))"
+              + " ; écran \(Int(screen.width))x\(Int(screen.height))")
+
+        // Le contenu ne doit pas imposer une fenêtre plus grande que celle demandée.
+        XCTAssertLessThanOrEqual(hosting.frame.width, size.width + 1, "\(name) : contenu plus large que la fenêtre")
+        XCTAssertLessThanOrEqual(hosting.frame.height, size.height + 60, "\(name) : contenu plus haut que la fenêtre")
+
         window.orderOut(nil)
         window.contentView = nil
+    }
+}
+
+/// Fenêtre qui garde la taille demandée, même sur le petit écran virtuel d'un Mac de compilation.
+private final class CaptureWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
     }
 }

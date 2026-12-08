@@ -19,7 +19,7 @@ struct MainView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Theme.windowBackground)
         }
-        .searchable(text: $appState.searchText, placement: .toolbar, prompt: "Rechercher un document, un mot, une expression")
+        .searchable(text: $appState.searchText, placement: .toolbar, prompt: "Rechercher dans les documents")
         .toolbar { toolbarContent }
         .overlay { ScanProgressOverlay() }
         .background(WindowAccessor { window in

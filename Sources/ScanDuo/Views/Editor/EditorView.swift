@@ -212,6 +212,7 @@ struct EditorView: View {
                 .font(.callout.monospaced())
                 .lineLimit(1)
                 .truncationMode(.middle)
+                .layoutPriority(1)
             Text("dans \((folder as NSString).abbreviatingWithTildeInPath)")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -249,8 +250,20 @@ struct EditorView: View {
 
     // MARK: - Barre d'actions sur les pages
 
+    /// La barre affiche les libellés complets quand la fenêtre est assez large ; sinon les actions
+    /// de rotation et de déplacement passent en icônes seules. « Rescanner cette page » garde toujours son libellé.
     private var pageToolbar: some View {
-        HStack(spacing: 10) {
+        ViewThatFits(in: .horizontal) {
+            pageToolbarRow(compact: false)
+            pageToolbarRow(compact: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .disabled(appState.isBusy)
+    }
+
+    private func pageToolbarRow(compact: Bool) -> some View {
+        HStack(spacing: compact ? 8 : 10) {
             Group {
                 Button {
                     rotateSelection(clockwise: false)
@@ -258,6 +271,7 @@ struct EditorView: View {
                     Label("Pivoter à gauche", systemImage: "rotate.left")
                 }
                 .keyboardShortcut("l", modifiers: .command)
+                .help("Pivoter à gauche (⌘L)")
                 .disabled(selection.isEmpty)
 
                 Button {
@@ -266,6 +280,7 @@ struct EditorView: View {
                     Label("Pivoter à droite", systemImage: "rotate.right")
                 }
                 .keyboardShortcut("r", modifiers: .command)
+                .help("Pivoter à droite (⌘R)")
                 .disabled(selection.isEmpty)
 
                 Button {
@@ -273,7 +288,7 @@ struct EditorView: View {
                 } label: {
                     Label("Avancer", systemImage: "arrow.left")
                 }
-                .help("Déplace la page d'un cran vers le début du document")
+                .help("Avancer : déplace la page d'un cran vers le début du document")
                 .disabled(!canShift(by: -1))
 
                 Button {
@@ -281,17 +296,22 @@ struct EditorView: View {
                 } label: {
                     Label("Reculer", systemImage: "arrow.right")
                 }
-                .help("Déplace la page d'un cran vers la fin du document")
+                .help("Reculer : déplace la page d'un cran vers la fin du document")
                 .disabled(!canShift(by: 1))
-
-                Button(role: .destructive) {
-                    deleteSelection()
-                } label: {
-                    Label("Supprimer", systemImage: "trash")
-                }
-                .keyboardShortcut(.delete, modifiers: .command)
-                .disabled(selection.isEmpty)
             }
+            .toolbarLabels(iconOnly: compact)
+            .fixedSize()
+
+            Button(role: .destructive) {
+                deleteSelection()
+            } label: {
+                Label("Supprimer", systemImage: "trash")
+            }
+            .keyboardShortcut(.delete, modifiers: .command)
+            .help("Supprimer les pages sélectionnées (⌘⌫)")
+            .disabled(selection.isEmpty)
+            .labelStyle(.titleAndIcon)
+            .fixedSize()
 
             Divider()
                 .frame(height: 18)
@@ -307,6 +327,8 @@ struct EditorView: View {
             .help(singleSelectedPage == nil
                   ? "Sélectionnez une seule page pour la rescanner"
                   : "Numérise de nouveau cette seule page et remplace son image, sans modifier les autres pages")
+            .labelStyle(.titleAndIcon)
+            .fixedSize()
 
             Button {
                 Task { await appState.appendPages() }
@@ -314,21 +336,19 @@ struct EditorView: View {
                 Label("Ajouter des pages", systemImage: "plus.rectangle.on.rectangle")
             }
             .help("Numérise les feuilles placées dans le chargeur et les ajoute à la fin du document")
+            .labelStyle(.titleAndIcon)
+            .fixedSize()
 
             Spacer(minLength: 8)
 
             Image(systemName: "square.grid.3x3")
                 .foregroundStyle(.secondary)
             Slider(value: $settings.thumbnailSize, in: 100...320)
-                .frame(width: 120)
+                .frame(width: compact ? 90 : 120)
                 .help("Taille des vignettes")
             Image(systemName: "square.grid.2x2")
                 .foregroundStyle(.secondary)
         }
-        .labelStyle(.titleAndIcon)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .disabled(appState.isBusy)
     }
 
     // MARK: - Vignettes
@@ -757,11 +777,25 @@ private struct PagePreviewView: View {
     }
 }
 
+// MARK: - Libellés de la barre d'actions
+
+private extension View {
+    /// Icône seule (le libellé reste lu par VoiceOver et affiché en infobulle) ou icône et texte.
+    @ViewBuilder
+    func toolbarLabels(iconOnly: Bool) -> some View {
+        if iconOnly {
+            labelStyle(.iconOnly)
+        } else {
+            labelStyle(.titleAndIcon)
+        }
+    }
+}
+
 // MARK: - Rescanner une page
 
 /// Feuille de confirmation avant de rescanner une seule page.
 @MainActor
-private struct RescanSheet: View {
+struct RescanSheet: View {
     @ObservedObject var session: ScanSession
     let pageID: UUID
     let onConfirm: (_ alsoReplaceNextPage: Bool) -> Void
