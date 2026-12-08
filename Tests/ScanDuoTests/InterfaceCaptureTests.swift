@@ -87,6 +87,31 @@ final class InterfaceCaptureTests: XCTestCase {
         try await capture(MainView().injecting(appState), size: CGSize(width: 1000, height: 640), fullSizeContent: true,
                           name: "8z-mesure-sans-cadre")
 
+        // Mesures en fenêtre : taille minimale réclamée par chaque vue une fois affichée.
+        logSplitViewDefaults("avant les mesures")
+        for selection in [SidebarItem.dashboard, .documents, .folders, .history] {
+            appState.sidebarSelection = selection
+            try await measure("MainView \(selection)", MainView().injecting(appState))
+        }
+        appState.sidebarSelection = .dashboard
+        try await measure("DashboardView seule", DashboardView().injecting(appState), fullSizeContent: false)
+        try await measure("DocumentListView seule", DocumentListView(scope: .active).injecting(appState), fullSizeContent: false)
+        try await measure("HistoryView seule", HistoryView().injecting(appState), fullSizeContent: false)
+        try await measure("Split : texte + tableau de bord",
+                          NavigationSplitView { Text("a") } detail: { DashboardView() }.injecting(appState))
+        try await measure("Split : liste + vide",
+                          NavigationSplitView { List { Text("a"); Text("b") }.listStyle(.sidebar) } detail: { Color.clear })
+        try await measure("Split : liste avec pied + vide",
+                          NavigationSplitView {
+                              List { Text("a"); Text("b") }.listStyle(.sidebar)
+                                  .safeAreaInset(edge: .bottom) { ScannerStatusLine().padding(10) }
+                          } detail: { Color.clear }.injecting(appState))
+        try await measure("Split : liste + vide, avec recherche et barre d'outils",
+                          NavigationSplitView { List { Text("a"); Text("b") }.listStyle(.sidebar) } detail: { Color.clear }
+                              .searchable(text: .constant(""), placement: .toolbar, prompt: "Rechercher")
+                              .toolbar { Button("Numériser") {} })
+        logSplitViewDefaults("après les mesures")
+
         // 8. Fenêtre principale à sa taille minimale.
         appState.sidebarSelection = .dashboard
         try await capture(mainWindowContent(appState), size: CGSize(width: 1000, height: 640), fullSizeContent: true, name: "8-tableau-de-bord-taille-minimale")
@@ -181,6 +206,34 @@ final class InterfaceCaptureTests: XCTestCase {
     /// Contenu de la fenêtre principale, tel que `ScanDuoApp` le présente.
     private func mainWindowContent(_ appState: AppState) -> some View {
         MainView().injecting(appState).frame(minWidth: 1000, minHeight: 640)
+    }
+
+    /// Affiche une vue dans une petite fenêtre et consigne la taille minimale que SwiftUI lui impose.
+    private func measure<Content: View>(_ name: String, _ view: Content, fullSizeContent: Bool = true) async throws {
+        let hosting = NSHostingView(rootView: view)
+        hosting.sizingOptions = [.minSize]
+        var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
+        if fullSizeContent { style.insert(.fullSizeContentView) }
+        let window = CaptureWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 300), styleMask: style,
+                                   backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        window.setContentSize(CGSize(width: 700, height: 300))
+        window.orderFrontRegardless()
+        for _ in 0..<5 {
+            try await Task.sleep(nanoseconds: 150_000_000)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        print("MINIMUM \(name) : fenêtre \(Int(window.frame.width))x\(Int(window.frame.height))"
+              + " ; minimum \(Int(window.contentMinSize.width))x\(Int(window.contentMinSize.height))")
+        window.orderOut(nil)
+        window.contentView = nil
+    }
+
+    private func logSplitViewDefaults(_ moment: String) {
+        let entries = UserDefaults.standard.dictionaryRepresentation()
+            .filter { $0.key.contains("NSSplitView") || $0.key.contains("NSWindow Frame") }
+        print("PREFERENCES \(moment) : \(entries)")
     }
 
     private func logFittingSize<Content: View>(_ name: String, _ view: Content) {
