@@ -29,6 +29,12 @@ enum ImageProcessing {
 
     /// Vignette (ou aperçu) d'une image, avec rotation en quarts de tour horaires.
     static func thumbnail(at url: URL, maxPixelSize: Int, quarterTurns: Int) -> NSImage? {
+        guard let image = thumbnailImage(at: url, maxPixelSize: maxPixelSize, quarterTurns: quarterTurns) else { return nil }
+        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+    }
+
+    /// Même vignette, sous forme d'image Core Graphics (utilisable depuis une tâche d'arrière-plan).
+    static func thumbnailImage(at url: URL, maxPixelSize: Int, quarterTurns: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -36,8 +42,7 @@ enum ImageProcessing {
             kCGImageSourceCreateThumbnailWithTransform: true,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        let turned = rotated(image, quarterTurns: quarterTurns) ?? image
-        return NSImage(cgImage: turned, size: NSSize(width: turned.width, height: turned.height))
+        return rotated(image, quarterTurns: quarterTurns) ?? image
     }
 
     // MARK: - Contextes

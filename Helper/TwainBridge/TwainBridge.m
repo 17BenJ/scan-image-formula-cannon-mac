@@ -77,6 +77,7 @@ static int gBitOrder = TWBO_MSBFIRST;
 static NSString *gFailCode = nil;
 static NSString *gFailMessage = nil;
 static NSDate *gEnableDate = nil;
+static dispatch_source_t gWatchdog = nil;
 
 static void transfer_next(void);
 static void complete_scan(void);
@@ -121,9 +122,10 @@ static void say(NSString *format, ...) {
 static NSString *string_from_tw(const unsigned char *s, size_t capacity) {
     if (s[0] == 0) return @"";
     size_t cLength = strnlen((const char *)s, capacity);
-    BOOL pascal = (s[0] < 0x20) || ((size_t)s[0] < capacity && cLength == (size_t)s[0] + 1);
+    /* (« pascal » est un mot réservé des en-têtes Apple : d'où le nom de cette variable.) */
+    BOOL lengthPrefixed = (s[0] < 0x20) || ((size_t)s[0] < capacity && cLength == (size_t)s[0] + 1);
     NSString *result = nil;
-    if (pascal) {
+    if (lengthPrefixed) {
         size_t length = s[0];
         if (length > capacity - 1) length = capacity - 1;
         result = [[NSString alloc] initWithBytes:s + 1 length:length encoding:NSMacOSRomanStringEncoding];
@@ -1235,8 +1237,7 @@ static void run_scan(void) {
     });
     dispatch_resume(timer);
     /* Le minuteur doit vivre jusqu'à la fin du processus. */
-    static dispatch_source_t keptTimer;
-    keptTimer = timer;
+    gWatchdog = timer;
 }
 
 #pragma mark - Point d'entrée

@@ -748,10 +748,12 @@ private struct PagePreviewView: View {
         // La vignette sert d'aperçu immédiat pendant le chargement de l'image en grande taille.
         if image == nil { image = page.thumbnail }
         let loaded = await Task.detached(priority: .userInitiated) {
-            ImageProcessing.thumbnail(at: url, maxPixelSize: 3000, quarterTurns: rotation)
+            ImageProcessing.thumbnailImage(at: url, maxPixelSize: 3000, quarterTurns: rotation)
         }.value
         guard !Task.isCancelled else { return }
-        if let loaded { image = loaded }
+        if let loaded {
+            image = NSImage(cgImage: loaded, size: NSSize(width: loaded.width, height: loaded.height))
+        }
     }
 }
 
