@@ -43,8 +43,6 @@ struct MainView: View {
     // MARK: - Barre latérale
 
     /// Liste des rubriques, puis pied fixe (nouveau dossier, état du scanner).
-    /// Le pied est placé sous la liste dans une pile verticale : attaché à la liste par `safeAreaInset`,
-    /// il imposait à la fenêtre une hauteur minimale supérieure à celle des écrans de portable.
     private var sidebar: some View {
         VStack(spacing: 0) {
             sidebarList
@@ -216,10 +214,12 @@ struct ScannerStatusLine: View {
                     Text(status.title)
                         .font(.callout.weight(.medium))
                         .foregroundStyle(.primary)
+                    // Pas de hauteur forcée ici : mesurée à la largeur minimale de la barre latérale,
+                    // elle imposait à la fenêtre une hauteur minimale supérieure à celle d'un écran de portable.
                     Text(status.detail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .lineLimit(4)
                         .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
