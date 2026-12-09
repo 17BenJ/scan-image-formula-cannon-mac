@@ -88,6 +88,40 @@ Vérifiez les pages, modifiez le titre si vous le souhaitez, puis cliquez sur
 « Enregistrer le PDF et les JPG ».
 
 
+Nommer les fichiers
+-------------------
+
+Tout se règle dans « Réglages du scanner », colonnes « Sortie PDF » et « Sortie JPG ».
+
+- PDF : choisissez le nom, puis cochez ou non « Ajouter un numéro de document ». Sans numéro, le fichier
+  porte exactement le nom indiqué (par exemple « Facture.pdf »). Avec numéro, vous choisissez le séparateur
+  et le nombre de chiffres (« Facture_001.pdf », « Facture-1.pdf »…).
+- JPG : « Même nom que le PDF » ou « Nom personnalisé ». Dans le second cas, saisissez le nom voulu et
+  choisissez d'y ajouter ou non le numéro du document.
+- Numéro de page des JPG : facultatif, avec son séparateur et son nombre de chiffres. Laissez le séparateur
+  vide pour coller le numéro au nom (« Carte1.jpg », « Carte2.jpg »).
+- Les lignes « Prochain fichier » et « Prochaines images » montrent les noms exacts de la prochaine numérisation.
+
+Lorsque des images du même nom existent déjà dans le dossier, la numérotation des pages continue à la suite
+(après « Carte4.jpg », la numérisation suivante commence à « Carte5.jpg »). ScanDuo n'écrase jamais un fichier :
+si un nom est déjà pris, la fenêtre d'édition le signale et attend que vous changiez le nom.
+
+
+Numériser avec le bouton Start du scanner
+-----------------------------------------
+
+L'option « Numériser avec le bouton Start du scanner » (colonne de gauche des réglages) est activée par défaut.
+ScanDuo doit être ouvert ; la fenêtre peut rester à l'arrière-plan.
+
+1. Sous l'option, le texte indique l'état de l'écoute. « À l'écoute du bouton Start » signifie que tout est prêt.
+2. Placez vos documents dans le chargeur et appuyez sur le bouton Start du scanner : la numérisation démarre
+   avec les réglages en cours, exactement comme avec le bouton « Numériser ».
+3. Le compteur d'appuis affiché sous l'option augmente à chaque pression détectée.
+
+Si le texte indique que le scanner est utilisé par un autre logiciel, fermez CaptureOnTouch (y compris son icône
+dans la barre des menus) : un seul logiciel peut dialoguer avec le scanner à la fois.
+
+
 En cas de difficulté
 --------------------
 
@@ -97,6 +131,13 @@ En cas de difficulté
 - Le scanner est branché mais la numérisation échoue : cliquez sur « Diagnostic du scanner… »
   dans les réglages. Le rapport décrit précisément ce que répond le pilote Canon ;
   utilisez « Copier le rapport » pour le transmettre.
+- Le recto verso ne donne que les rectos : faites une numérisation recto verso, puis ouvrez
+  « Diagnostic du scanner… » et utilisez « Copier le rapport » : le journal de la dernière numérisation indique
+  ce que le pilote Canon a répondu. En attendant, cochez « Fenêtre de réglages du pilote Canon » : la fenêtre
+  du pilote s'affiche avant la numérisation et vous y choisissez le recto verso directement.
+- Le bouton Start du scanner ne lance rien : regardez le texte affiché sous l'option dans les réglages ;
+  il indique la raison (scanner éteint, scanner utilisé par un autre logiciel, lecture refusée). Le rapport de
+  diagnostic contient une rubrique « Bouton Start du scanner ».
 - « Impossible d'ouvrir le scanner » : vérifiez que CaptureOnTouch et tout autre logiciel de
   numérisation sont fermés, que le bac du scanner est ouvert, puis débranchez et rebranchez le câble USB.
 - ScanDuo ne simule jamais une numérisation : si le scanner n'est pas accessible, il l'indique

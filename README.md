@@ -8,6 +8,9 @@ Document_001.pdf    Document_001_Page_001.jpg    Document_001_Page_002.jpg
 Document_002.pdf    Document_002_Page_001.jpg    …
 ```
 
+Les numéros sont facultatifs et les noms entièrement réglables : PDF avec ou sans numéro de document, JPG du même
+nom que le PDF ou d'un nom différent, pages numérotées ou non (séparateur et nombre de chiffres au choix).
+
 - Installation pas à pas : [docs/INSTALLATION.md](docs/INSTALLATION.md)
 - Compatibilité du scanner et choix techniques : [docs/COMPATIBILITE.md](docs/COMPATIBILITE.md)
 
@@ -16,7 +19,12 @@ Document_002.pdf    Document_002_Page_001.jpg    …
 **Numérisation**
 - Chargeur automatique, recto verso, résolution, format du papier, couleur / niveaux de gris / noir et blanc,
   luminosité, contraste, redressement, détection des pages blanches.
-- Détection du scanner (USB, pilote, Rosetta) avec liste de contrôle et rapport de diagnostic.
+- **Bouton Start du scanner** : une pression lance la numérisation avec les réglages en cours, comme le bouton
+  « Numériser » de la fenêtre (option désactivable).
+- Fenêtre de réglages du pilote Canon utilisable à la demande, pour les réglages que le pilote n'accepte
+  que par sa propre fenêtre.
+- Détection du scanner (USB, pilote, Rosetta) avec liste de contrôle et rapport de diagnostic
+  (journal des réglages réellement acceptés par le pilote à la dernière numérisation).
 - Aucune numérisation simulée : si le scanner n'est pas accessible, l'application l'indique.
 
 **Réglages en trois colonnes** (une seule fenêtre) : entrée à gauche, sortie PDF au centre, sortie JPG à droite.
@@ -50,6 +58,7 @@ fusion et séparation de PDF, export, partage par e-mail.
 | `Sources/ScanDuo/Library` | Bibliothèque documentaire : index, dossiers, recherche, historique |
 | `Sources/ScanDuo/Views` | Interface SwiftUI : fenêtre principale, réglages, édition, bibliothèque |
 | `Helper/TwainBridge` | Module Intel (Objective-C) qui dialogue avec le pilote TWAIN de Canon |
+| `Helper/ScanDuoPanel` | Module (C, IOKit) qui lit l'état du bouton Start du scanner par USB |
 | `Tests/ScanDuoTests` | Tests automatiques |
 | `Scripts` | Construction de l'application et de l'image disque |
 
@@ -63,7 +72,8 @@ Sur un Mac disposant de Xcode ou des « Command Line Tools » (`xcode-select --i
 ./Scripts/build_app.sh
 ```
 
-Le script compile l'application (Apple Silicon + Intel) et le module `TwainBridge` (Intel), assemble
+Le script compile l'application (Apple Silicon + Intel), le module `TwainBridge` (Intel) et le module
+`ScanDuoPanel` (Apple Silicon + Intel), assemble
 `build/ScanDuo.app`, le signe localement et crée `build/ScanDuo-<version>.dmg`.
 
 Tests automatiques :

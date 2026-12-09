@@ -86,6 +86,8 @@ final class AppState: ObservableObject {
     /// avec les réglages mémorisés.
     private func scannerStartButtonPressed() {
         guard settings.input.startWithScannerButton, !isBusy else { return }
+        // Un message attend déjà une réponse : un nouvel appui n'en empile pas un second.
+        guard NSApp.modalWindow == nil else { return }
         // Les messages et la progression doivent être visibles : ScanDuo passe au premier plan.
         if NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
             NSApp.activate(ignoringOtherApps: true)

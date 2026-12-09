@@ -7,17 +7,19 @@
  * commande READ (0x28) avec le type de données 0x84. Le scanner répond par 8 octets ;
  * le bit 7 du premier octet signale un appui sur « Start », le bit 6 un appui sur « Stop ».
  *
- * Il n'envoie aucune autre commande que cette lecture (et REQUEST SENSE si le scanner signale une
- * condition à acquitter) : il ne lance jamais de numérisation lui-même et ne modifie aucun réglage.
+ * Il n'envoie que cette lecture, précédée à l'ouverture de TEST UNIT READY (le scanner est-il prêt ?),
+ * et REQUEST SENSE lorsque le scanner signale une condition à acquitter (mise sous tension, sortie de
+ * veille…), comme le fait SANE. Il ne lance jamais de numérisation lui-même et ne modifie aucun réglage.
  *
  * Le pilote Canon a besoin d'un accès exclusif au scanner : ScanDuo arrête ce programme avant chaque
  * numérisation et le relance ensuite. S'il perd son processus parent, il s'arrête de lui-même.
  *
  * Usage :
- *   ScanDuoPanel watch [--vendor 0x1083] [--product 0x1658] [--interval 150]
+ *   ScanDuoPanel watch [--vendor 0x1083] [--product 0x1658] [--interval 100]
  *   ScanDuoPanel probe [--vendor 0x1083] [--product 0x1658]      (une seule lecture, pour le diagnostic)
  *
  * Sortie : un objet JSON par ligne sur la sortie standard.
+ *   {"event":"handshake","attempts":1,"usb":"0x00000000","status":0,"sense":"inconnue"}   (probe seulement)
  *   {"event":"ready","raw":"0000000000000000"}
  *   {"event":"panel","start":1,"stop":0,"raw":"8000000000000000"}
  *   {"event":"button","name":"start"}
@@ -234,19 +236,26 @@ static IOReturn run_command(Scanner *scanner, const uint8_t *cdb, size_t cdbLeng
     IOReturn result = (*interface)->WritePipeTO(interface, scanner->pipeOut, packet, (UInt32)sizeof(packet), 1500, 3000);
     if (result != kIOReturnSuccess) return result;
 
-    /* Étape « données ». */
+    /* Étape « données », pour les commandes qui en renvoient. */
     UInt32 size = readSize;
-    result = (*interface)->ReadPipeTO(interface, scanner->pipeIn, buffer, &size, 1500, 3000);
-    if (result != kIOReturnSuccess) return result;
-    size_t copied = size < responseCapacity ? size : responseCapacity;
-    memcpy(response, buffer, copied);
-    *responseLength = copied;
+    if (responseLength != NULL) *responseLength = 0;
+    if (response != NULL && responseCapacity > 0) {
+        result = (*interface)->ReadPipeTO(interface, scanner->pipeIn, buffer, &size, 1500, 3000);
+        if (result != kIOReturnSuccess) return result;
+        /* Certains modèles font précéder les données d'un en-tête de 12 octets (« padded read » dans SANE). */
+        size_t offset = (size == responseCapacity + USB_HEADER_LEN) ? USB_HEADER_LEN : 0;
+        size_t available = size - offset;
+        size_t copied = available < responseCapacity ? available : responseCapacity;
+        memcpy(response, buffer + offset, copied);
+        if (responseLength != NULL) *responseLength = copied;
+    }
 
     /* Étape « état » : 4 octets, le dernier est l'état de la commande. */
     size = readSize;
     result = (*interface)->ReadPipeTO(interface, scanner->pipeIn, buffer, &size, 1500, 3000);
     if (result != kIOReturnSuccess) return result;
-    *status = (size >= USB_STATUS_LEN) ? buffer[USB_STATUS_LEN - 1] : -1;
+    /* L'état est le dernier octet du paquet (4 octets, ou 16 avec l'en-tête des modèles « padded read »). */
+    *status = (size >= USB_STATUS_LEN) ? buffer[size - 1] : -1;
     return kIOReturnSuccess;
 }
 
@@ -259,6 +268,10 @@ static IOReturn read_panel(Scanner *scanner, uint8_t panel[PANEL_LEN], size_t *l
     return run_command(scanner, cdb, sizeof(cdb), panel, PANEL_LEN, length, status);
 }
 
+/* Dernière condition signalée par le scanner (clé, code et qualificatif), pour le diagnostic. */
+static int gSenseKnown = 0;
+static int gSenseKey = 0, gSenseCode = 0, gSenseQualifier = 0;
+
 /* Acquitte une condition signalée par le scanner (mise sous tension, sortie de veille…). */
 static IOReturn request_sense(Scanner *scanner) {
     uint8_t cdb[6];
@@ -266,14 +279,42 @@ static IOReturn request_sense(Scanner *scanner) {
     size_t length = 0;
     int status = 0;
     memset(cdb, 0, sizeof(cdb));
+    memset(sense, 0, sizeof(sense));
     cdb[0] = 0x03;       /* REQUEST SENSE */
     cdb[4] = SENSE_LEN;
-    return run_command(scanner, cdb, sizeof(cdb), sense, sizeof(sense), &length, &status);
+    IOReturn result = run_command(scanner, cdb, sizeof(cdb), sense, sizeof(sense), &length, &status);
+    if (result == kIOReturnSuccess && length >= SENSE_LEN) {
+        gSenseKnown = 1;
+        gSenseKey = sense[2] & 0x0f;
+        gSenseCode = sense[12];
+        gSenseQualifier = sense[13];
+    }
+    return result;
+}
+
+/* Demande au scanner s'il est prêt (commande sans données). */
+static IOReturn test_unit_ready(Scanner *scanner, int *status) {
+    uint8_t cdb[6];
+    memset(cdb, 0, sizeof(cdb));   /* TEST UNIT READY = 0x00 */
+    return run_command(scanner, cdb, sizeof(cdb), NULL, 0, NULL, status);
 }
 
 static void clear_pipes(Scanner *scanner) {
     (*scanner->interface)->ClearPipeStallBothEnds(scanner->interface, scanner->pipeIn);
     (*scanner->interface)->ClearPipeStallBothEnds(scanner->interface, scanner->pipeOut);
+}
+
+/* Après une commande refusée ou restée sans réponse : remet les canaux USB en état puis demande au
+   scanner ce qui s'est passé, ce qui acquitte la condition (même séquence que SANE, do_usb_clear). */
+static void recover(Scanner *scanner, int clearPipes) {
+    usleep(100 * 1000);
+    if (clearPipes) clear_pipes(scanner);
+    if (request_sense(scanner) != kIOReturnSuccess) clear_pipes(scanner);
+}
+
+static void sense_text(char *out, size_t capacity) {
+    if (gSenseKnown) snprintf(out, capacity, "%02x/%02x/%02x", gSenseKey, gSenseCode, gSenseQualifier);
+    else snprintf(out, capacity, "inconnue");
 }
 
 /* --- Programme principal ------------------------------------------------------------------- */
@@ -285,7 +326,7 @@ static int parse_number(const char *text) {
 int main(int argc, const char *argv[]) {
     int vendor = 0x1083;
     int product = 0x1658;
-    int intervalMS = 150;
+    int intervalMS = 100;
     const char *command = argc > 1 ? argv[1] : "";
     int probe = strcmp(command, "probe") == 0;
     if (!probe && strcmp(command, "watch") != 0) {
@@ -319,6 +360,27 @@ int main(int argc, const char *argv[]) {
         return EXIT_USB;
     }
 
+    /* Comme SANE à l'ouverture : on vérifie que le scanner est prêt ; une demande d'état le sort de veille. */
+    int attempts = 0;
+    int ready = -1;
+    IOReturn readyResult = kIOReturnSuccess;
+    while (attempts < 4 && !gStop) {
+        attempts += 1;
+        ready = -1;
+        readyResult = test_unit_ready(&scanner, &ready);
+        if (readyResult == kIOReturnSuccess && ready == 0) break;
+        if (readyResult == kIOReturnNoDevice || readyResult == kIOReturnNotAttached) break;
+        recover(&scanner, readyResult != kIOReturnSuccess);
+    }
+    if (probe) {
+        /* Détail utile au diagnostic : réponse du scanner à « es-tu prêt ? ». */
+        char sense[24];
+        sense_text(sense, sizeof(sense));
+        printf("{\"event\":\"handshake\",\"attempts\":%d,\"usb\":\"0x%08x\",\"status\":%d,\"sense\":\"%s\"}\n",
+               attempts, (unsigned)readyResult, ready, sense);
+        fflush(stdout);
+    }
+
     pid_t parent = getppid();
     int exitCode = 0;
     int usbFailures = 0;
@@ -344,11 +406,16 @@ int main(int argc, const char *argv[]) {
             break;
         }
         if (result != kIOReturnSuccess) {
+            /* Pas de réponse, ou canal bloqué par le scanner : il refuse la commande. */
             usbFailures += 1;
-            clear_pipes(&scanner);
-            if (usbFailures >= 5 || probe) {
-                char message[96];
-                snprintf(message, sizeof(message), "Erreur USB 0x%08x pendant la lecture du panneau.", (unsigned)result);
+            recover(&scanner, 1);
+            if (usbFailures >= 5 || (probe && usbFailures >= 3)) {
+                char sense[24];
+                char message[160];
+                sense_text(sense, sizeof(sense));
+                snprintf(message, sizeof(message),
+                         "Erreur USB 0x%08x pendant la lecture du panneau (condition signalee par le scanner : %s).",
+                         (unsigned)result, sense);
                 emit_error("usb", message);
                 exitCode = EXIT_USB;
                 break;
@@ -361,10 +428,14 @@ int main(int argc, const char *argv[]) {
         if (status != 0 || length < 2) {
             /* Le scanner signale une condition : on l'acquitte puis on réessaie. */
             refusals += 1;
-            if (status != 0 && request_sense(&scanner) != kIOReturnSuccess) clear_pipes(&scanner);
+            if (status != 0) recover(&scanner, 0);
             if (refusals >= 20 || (probe && refusals >= 3)) {
-                char message[96];
-                snprintf(message, sizeof(message), "Le scanner refuse la lecture du panneau (etat %d, %zu octets).", status, length);
+                char sense[24];
+                char message[160];
+                sense_text(sense, sizeof(sense));
+                snprintf(message, sizeof(message),
+                         "Le scanner refuse la lecture du panneau (etat %d, %zu octets, condition : %s).",
+                         status, length, sense);
                 emit_error("protocol", message);
                 exitCode = EXIT_PROTOCOL;
                 break;

@@ -29,6 +29,9 @@ final class ScannerButtonWatcher: ObservableObject {
     /// Nombre d'appuis reçus depuis le lancement (affiché dans les réglages pour vérifier le bouton).
     @Published private(set) var pressCount = 0
 
+    /// Dernière erreur renvoyée par le programme d'écoute, telle quelle (pour le rapport de diagnostic).
+    private(set) var lastHelperError: String?
+
     /// Appelé à chaque appui sur le bouton Start.
     var onStartPressed: (() -> Void)?
 
@@ -179,6 +182,8 @@ final class ScannerButtonWatcher: ObservableObject {
             guard event["name"] as? String == "start" else { return }
             pressCount += 1
             onStartPressed?()
+        case "error":
+            lastHelperError = line
         default:
             break
         }
@@ -245,10 +250,14 @@ final class ScannerButtonWatcher: ObservableObject {
             process.terminationHandler = { finished in
                 let data = (try? output.fileHandleForReading.readToEnd()) ?? Data()
                 let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                continuation.resume(returning: "code \(finished.terminationStatus) — \(text.isEmpty ? "aucune réponse" : text)")
+                continuation.resume(returning: "code \(finished.terminationStatus) — \(text.isEmpty ? "aucune réponse du scanner" : text)")
             }
             do {
                 try process.run()
+                // Un scanner qui ne répond pas ne doit pas bloquer le diagnostic.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 20) {
+                    if process.isRunning { process.terminate() }
+                }
             } catch {
                 continuation.resume(returning: "lancement impossible : \(error.localizedDescription)")
             }

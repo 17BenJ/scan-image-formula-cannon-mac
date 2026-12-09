@@ -220,6 +220,9 @@ final class ScannerManager: ObservableObject {
         lines.append("Module d'écoute : \(ScannerButtonWatcher.helperURL?.path ?? "ABSENT")")
         lines.append("État de l'écoute avant le diagnostic : \(buttonStateBefore)")
         lines.append("Appuis reçus depuis le lancement : \(button.pressCount)")
+        if let lastError = button.lastHelperError {
+            lines.append("Dernière erreur du module d'écoute : \(lastError)")
+        }
         if let productID = environment.connectedProductID {
             let reading = await ScannerButtonWatcher.probe(productID: productID)
             lines.append("Lecture du panneau de commande : \(reading)")

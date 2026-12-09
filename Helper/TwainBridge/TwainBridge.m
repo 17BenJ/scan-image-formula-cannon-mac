@@ -1027,6 +1027,12 @@ static void begin_transfers(void) {
     if (gTransferStarted || gFinished) return;
     gTransferStarted = YES;
     emit_status(@"Numérisation en cours…");
+    /* Réglages réellement en vigueur au moment où le pilote livre la première image
+       (après sa propre fenêtre de réglages, le cas échéant). */
+    journal(@"Réglages en vigueur au début du transfert :");
+    journal_current(CAP_DUPLEXENABLED);
+    journal_current(ICAP_XRESOLUTION);
+    journal_current(ICAP_PIXELTYPE);
     transfer_next();
 }
 
@@ -1243,10 +1249,13 @@ static void configure_source(void) {
     /* Recto verso : demandé juste après l'activation du chargeur (ordre recommandé par la norme TWAIN),
        puis vérifié une dernière fois après tous les autres réglages. */
     journal_current(CAP_DUPLEX);
-    CapResult duplex = apply_cap(CAP_DUPLEXENABLED, TWTY_BOOL, gOptDuplex ? 1 : 0);
 
-    /* Le pilote ne doit écarter aucune face : l'application détecte elle-même les pages blanches. */
+    /* Le pilote ne doit écarter aucune face : l'application détecte elle-même les pages blanches.
+       Demandé avant le recto verso : dans les pilotes Canon, « ignorer les pages blanches » et « recto verso »
+       sont deux valeurs d'un même réglage (face à numériser), et le recto verso doit avoir le dernier mot. */
     apply_cap(ICAP_AUTODISCARDBLANKPAGES, TWTY_INT32, TWBP_DISABLE);
+
+    CapResult duplex = apply_cap(CAP_DUPLEXENABLED, TWTY_BOOL, gOptDuplex ? 1 : 0);
 
     /* Mode couleur. */
     int pixelType = TWPT_RGB;
